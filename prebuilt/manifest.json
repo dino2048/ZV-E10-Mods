@@ -1,0 +1,11 @@
+{
+  "firmwares": [
+    "30110_05.2025031501",
+    "30110_06.2026060501"
+  ],
+  "file": "libzvm_preload.so",
+  "bytes": 16964,
+  "sha256": "e49bb84ce3bce6a91435458864a0ed8507b0c8eb6135fba4b48d2a6e1d970f60",
+  "dt_init": "0x2874",
+  "dt_needed": []
+}
