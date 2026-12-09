@@ -2,20 +2,27 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-In-memory native feature unlocks for the first-generation Sony ZV-E10 (firmware **2.02 / 2.03**). Includes two independently toggleable modules: Sony’s native **ISO AUTO Min. SS** menu and an in-memory **5 GHz Wi-Fi** unlock.
+In-memory native feature unlocks for the first-generation Sony ZV-E10 (firmware **2.02 / 2.03**). Includes two independently toggleable modules: Sony’s native **two-page Exposure menu** (ISO AUTO Min. SS, Spot Metering Link, AEL with Shutter, Exposure Standard) and an in-memory **5 GHz Wi-Fi** unlock.
 
 Normal installation, runtime, and removal make **zero writes to `/usr` system files** and **zero writes to Sony Backup properties**. Everything runs inside `im.elf` RAM and coexists cleanly with [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT).
 
 ## Features
 
-### 1. ISO AUTO Min. SS (Minimum Shutter Speed)
+### 1. Native two-page Exposure menu
 
-Sony’s ZV-E10 firmware already contains the full native ISO AUTO minimum shutter speed logic and menu node, simply hidden from the UI. Enabling `min_ss=1` exposes it directly inside **Tab 1, Page 6/11 (Exposure)** right below `ISO`:
+Sony’s firmware already contains the native exposure nodes used by the A6400 / A6600 / A7C, simply hidden or left out of the ZV-E10’s eleven-page Tab 1 layout. Enabling `exposure=1` restores the vendor’s **twelve-page** layout and fills two Exposure pages:
 
-<img src="docs/images/min-ss-en.jpg" alt="Unlocked native ISO AUTO Min. SS menu on Sony ZV-E10 Exposure 6/11 page" width="640">
+- **6/12 Exposure (six rows)**: Exposure Compensation, ISO, **ISO AUTO Min. SS**, Metering Mode, Face Priority in Multi Metering, **Spot Metering Point**.
+- **7/12 Exposure (three rows)**: **Exposure Step**, **AEL with Shutter**, **Exposure Standard**.
+- The original Flash page moves from 7/11 to **8/12** automatically.
 
-- **Why it matters**: In **A / P mode with ISO AUTO**, you can set a floor shutter speed (such as `1/60`, `1/250`, or `Faster / Standard / Slower`) to prevent motion blur during portraits, street photography, or action shots.
-- **Native integration**: Uses Sony’s stock menu, auto-exposure logic, settings persistence, and camera languages.
+<img src="docs/images/min-ss-en.jpg" alt="Native Exposure page on Sony ZV-E10 (single-page Min SS layout shown by the earlier release)" width="640">
+
+*The screenshot shows the earlier single-page Min SS release; the two-page layout is pending hardware verification.*
+
+- **Why it matters**: In **A / P mode with ISO AUTO**, set a floor shutter speed (`1/60`, `1/250`, `Faster / Standard / Slower`) to avoid motion blur. Spot Metering Point links spot metering to the focus point; AEL with Shutter and Exposure Standard expose the camera’s stock metering calibration controls.
+- **Native integration**: Uses Sony’s stock menu nodes, options, auto-exposure logic, settings persistence, and camera languages. No new UI resources are added.
+- **Safe fallback**: If the runtime Tab 1 shape does not match the verified eleven-page structure, the plugin skips the page expansion and only inserts Min. SS into the existing 6/11 Exposure page (the previously verified behaviour).
 
 ### 2. Native 5 GHz Wi-Fi (In-Memory)
 
@@ -28,7 +35,7 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Safety & Design
 
-- **Opt-in modules**: Both features default to off and are toggled independently in `/setting/zvm/zvm.cfg` (`min_ss=0/1`, `wifi_5g=0/1`).
+- **Opt-in modules**: Both features default to off and are toggled independently in `/setting/zvm/zvm.cfg` (`exposure=0/1`, `wifi_5g=0/1`).
 - **Zero `/usr` or Backup writes**: Standard installation only writes under `/setting/zvm/` and appends one line to `/etc/ld.so.preload`—no `/usr` remounts, no system-library patching, and no Backup writes.
 - **Clean coexistence**: Uninstalling removes only this plugin’s dedicated preload line and leaves [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) untouched.
 
@@ -36,8 +43,11 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 | Firmware | Version ID | Status | Session backend |
 | --- | --- | --- | --- |
-| **2.02** | `30110_05.2025031501` | Hardware-verified (Min. SS menu & A-mode shutter control, legacy 5 GHz restore, in-memory 5 GHz hotspot transfer, Custom LUT v0.3.3 coexistence) | `terminal` |
-| **2.03** | `30110_06.2026060501` | Hardware-verified (Jiritsu install, legacy 5 GHz restore, Min. SS menu, in-memory 5 GHz hotspot, Custom LUT v0.3.3 coexistence) | `jiritsu` |
+| **2.02** | `30110_05.2025031501` | **Full hardware-verified** (12-page two-page Exposure: Min. SS, Spot Metering Point, AEL w/ Shutter, Exposure Standard; in-memory 5 GHz; legacy 5 GHz restore; Custom LUT coexistence) | `terminal` |
+| **2.03** | `30110_06.2026060501` | Hardware-verified for Min. SS, 5 GHz, legacy 5 GHz restore, and Custom LUT coexistence; 12-page Exposure is byte-level & ARM-verified (core libraries byte-identical to 2.02) | `jiritsu` |
+
+> [!NOTE]
+> The AEL with Shutter node and the Spot Metering Point / Exposure Standard nodes are complete native objects in both firmware builds, but their on-camera behaviour (page numbering, persistence, metering effect) still needs a first hardware pass. Check `/tmp/zvm_mod.log` for `tab1 owner`, `tab1 expanded to 12 pages`, `page 6/12 assembled` and `page 7/12 assembled`.
 
 ## Getting Started
 
@@ -49,7 +59,7 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
    ```sh
    python -B tools/install.py detect --session-dir SESSION --toolkit-client CLIENT
    ```
-3. **Configure & install**: Copy `zvm.cfg.example`, enable `min_ss=1` and/or `wifi_5g=1`, and install using an owner-authorized writable session:
+3. **Configure & install**: Copy `zvm.cfg.example`, enable `exposure=1` and/or `wifi_5g=1`, and install using an owner-authorized writable session:
    ```sh
    python -B tools/install.py install --session-dir SESSION --toolkit-client CLIENT --config zvm.cfg
    ```

@@ -28,7 +28,7 @@ LEGACY = "14f42cc09ee1b9ddde5352482c13b68e5a5e97d9d79e8456087b5e0b7af6ff6a"
 RESTORE_HELPER = "ae3ce7d823a4e19a162befd236db9af99f222bc3b48a44468288b62888a7f712"
 KEYS = ("0x01071c54", "0x00a5000b", "0x00a5000c")
 REFERENCE = ("00", "09", "09")
-DEFAULT_CONFIG = b"min_ss=0\nwifi_5g=0\nwifi_b=2\nwifi_c=22\n"
+DEFAULT_CONFIG = b"exposure=0\nwifi_5g=0\nwifi_b=2\nwifi_c=22\n"
 FIRMWARE = "30110_05.2025031501"
 FIRMWARES = ("30110_05.2025031501", "30110_06.2026060501")
 RUNTIME_FILES = {
@@ -289,7 +289,7 @@ def configure(data):
         if not line or line.startswith("#"):
             continue
         key, sep, value = line.partition("=")
-        maximum = {"min_ss": 1, "wifi_5g": 1, "wifi_b": 26, "wifi_c": 26}.get(key)
+        maximum = {"exposure": 1, "wifi_5g": 1, "wifi_b": 26, "wifi_c": 26}.get(key)
         if not sep or maximum is None or key in pairs or not re.fullmatch(r"[0-9]+", value):
             raise ValueError(f"Invalid zvm.cfg entry: {key}")
         if not (0 if maximum == 1 else 1) <= int(value) <= maximum:

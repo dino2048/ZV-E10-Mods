@@ -8,7 +8,164 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from build import run, tool
-from install import FACTORY, LEGACY, RUNTIME_FILES, sha
+from install import (FACTORY, FIRMWARES, LEGACY, RUNTIME_FILES,
+                     RUNTIME_FILES_BY_FIRMWARE, sha)
+
+
+def sections(data):
+    hdr = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
+    shoff, entsize, number, strndx = hdr[6], hdr[11], hdr[12], hdr[13]
+    raw = [struct.unpack_from("<10I", data, shoff+i*entsize) for i in range(number)]
+    names = data[raw[strndx][4]:raw[strndx][4]+raw[strndx][5]]
+    def name(offset):
+        return names[offset:names.index(b"\0", offset)].decode()
+    return {name(s[0]): (s[3], s[4], s[5], s[9]) for s in raw}
+
+
+def vma_offset(data, vma):
+    hdr = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
+    for i in range(hdr[10]):
+        kind, offset, address, _, size, _, _, _ = struct.unpack_from(
+            "<8I", data, hdr[5]+i*hdr[9])
+        if kind == 1 and address <= vma and vma-address < size:
+            return offset + (vma-address)
+    raise ValueError(f"VMA {vma:#x} is not file-backed")
+
+
+def read_u32(data, vma):
+    return struct.unpack_from("<I", data, vma_offset(data, vma))[0]
+
+
+def symbols(data, section):
+    table, strings = section[".dynsym"], section[".dynstr"]
+    string_data = data[strings[1]:strings[1]+strings[2]]
+    result = []
+    for i in range(table[2]//table[3]):
+        offset, value = struct.unpack_from("<II", data, table[1]+i*table[3])[:2]
+        end = string_data.find(b"\0", offset)
+        result.append((string_data[offset:end].decode("ascii", "replace"), value))
+    return result
+
+
+def relocations(data, section):
+    table = section[".rel.dyn"]
+    result = {}
+    for offset in range(table[1], table[1]+table[2], 8):
+        where, info = struct.unpack_from("<II", data, offset)
+        result[where] = (info & 0xff, info >> 8)
+    return result
+
+
+def check_exposure_nodes(caution, view):
+    cs, vs = sections(caution), sections(view)
+    syms = symbols(caution, cs)
+    vals = {}
+    for name, value in syms:
+        vals.setdefault(name, value)
+    rel = relocations(caution, cs)
+
+    expected = {
+        "cmnViewSettingNodeRootExposureCompensation": 0x10EA7D8,
+        "cmnViewSettingNodeRootISOSensitivity": 0x10E7D54,
+        "cmnViewSettingNodeRootMeteringMode": 0x10E818C,
+        "cmnViewSettingNodeRootFaceDetectionInMulti": 0x10EA328,
+        "cmnViewSettingNodeRootCustomExposureStep": 0x10EC0B0,
+        "cmnViewSettingNodeRootISO_Auto_Min_Shutter_Speed_Menu": 0x10E81B4,
+        "cmnViewSettingNodeRootSpotMeteringLink": 0x10E8E10,
+        "cmnViewSettingNodeRootAelWShutter": 0x10EB110,
+        "cmnViewSettingNodeRootExposureStandard": 0x10EA8C8,
+        "cmnViewSettingNodeExposureStandardPage1": 0x11196E4,
+        "cmnViewSettingPropertiesISO_Auto_Min_Shutter_Speed_MenuRoot": 0x1110178,
+        "cmnViewSettingPropertiesSpotMeteringLinkRoot": 0x10F069C,
+        "cmnViewSettingPropertiesAelWShutterRoot": 0x110B574,
+        "cmnViewSettingPropertiesExposureStandardRoot": 0x11275A4,
+        "_ZTV18CmnViewSettingNode": 0xFAB960,
+        "_ZTV29CmnViewSettingNodeAelWShutter": 0xFB2C20,
+        "_ZTV36CmnViewSettingNodeCustomExposureStep": 0xFB9640,
+        "cmnViewSettingNodeAelWShutterAuto": 0x10EE1E4,
+        "cmnViewSettingNodeAelWShutterOn": 0x10F9E8C,
+        "cmnViewSettingNodeAelWShutterOff": 0x10F435C,
+        "cmnViewSettingNodeSpotMeteringLinkCentralFixed": 0x10F438C,
+        "cmnViewSettingNodeSpotMeteringLinkLinkToFocusPoint": 0x10EF0D4,
+        "cmnViewSettingNodeExposureStandardPage1Multi": 0x1117AB8,
+        "cmnViewSettingNodeExposureStandardPage1Center": 0x11183B8,
+        "cmnViewSettingNodeExposureStandardPage1Spot": 0x1127CCC,
+        "cmnViewSettingNodeExposureStandardPage1Average": 0x111E3BC,
+        "cmnViewSettingNodeExposureStandardPage1Highlight": 0x1117088,
+    }
+    for name, value in expected.items():
+        if vals.get(name) != value:
+            raise ValueError(f"CautionConfig {name}: expected {value:#x}, got {vals.get(name)}")
+
+    counts = {
+        "cmnViewSettingNodesNumOfSpotMeteringLinkDefault": (0x10A42D4, 2),
+        "cmnViewSettingNodesNumOfAelWShutterDefault": (0x109838C, 3),
+        "cmnViewSettingNodesNumOfAelWShutterType01": (0x10A0728, 3),
+        "cmnViewSettingNodesNumOfExposureStandardDefault": (0x10AACE8, 1),
+        "cmnViewSettingNodesNumOfExposureStandardPage1Default": (0x10ABE48, 5),
+    }
+    for name, (address, value) in counts.items():
+        if vals.get(name, -1) != address or read_u32(caution, address) != value:
+            raise ValueError(f"CautionConfig {name}: expected {value} at {address:#x}")
+
+    # The derived AEL vtable still dispatches init through the shared base init.
+    slot = rel.get(0xFB2C20+0x100)
+    if not slot or slot[0] != 2 or syms[slot[1]][0] != "_ZN18CmnViewSettingNode4initEPPS_ii":
+        raise ValueError("AelWShutter vtable no longer inherits CmnViewSettingNode::init")
+
+    def option_array(address, names):
+        for index, name in enumerate(names):
+            entry = rel.get(address+4*index)
+            if not entry or entry[0] != 2 or syms[entry[1]][0] != name:
+                raise ValueError(f"CautionConfig option {index} at {address+4*index:#x} != {name}")
+
+    option_array(0x10A10A4, ("cmnViewSettingNodeAelWShutterAuto",
+                             "cmnViewSettingNodeAelWShutterOn",
+                             "cmnViewSettingNodeAelWShutterOff"))
+    option_array(0x1098384, ("cmnViewSettingNodeSpotMeteringLinkCentralFixed",
+                             "cmnViewSettingNodeSpotMeteringLinkLinkToFocusPoint"))
+    option_array(0x10A81F8, ("cmnViewSettingNodeExposureStandardPage1",))
+    option_array(0x10A6B34, ("cmnViewSettingNodeExposureStandardPage1Multi",
+                             "cmnViewSettingNodeExposureStandardPage1Center",
+                             "cmnViewSettingNodeExposureStandardPage1Spot",
+                             "cmnViewSettingNodeExposureStandardPage1Average",
+                             "cmnViewSettingNodeExposureStandardPage1Highlight"))
+
+    vsyms = symbols(view, vs)
+    vrel = relocations(view, vs)
+    page_nodes = (0xDB02A4, 0xDB02CC, 0xDB02F4, 0xDB1328, 0xDB0344, 0xDB1DF8,
+                  0xDB036C, 0xDB26B8, 0xDB0C0C, 0xDB5698, 0xDB3768)
+    for index, node in enumerate(page_nodes):
+        address = 0xC2AD78+4*index
+        entry = vrel.get(address)
+        if read_u32(view, address) != node or not entry or entry[0] != 23:
+            raise ValueError(f"viewUnified2 Tab 1 page {index} is not the verified RELATIVE node")
+    if page_nodes[5] != 0xDB1DF8 or page_nodes[6] != 0xDB036C:
+        raise ValueError("Tab 1 exposure/flash page order changed")
+    adjacent = vrel.get(0xC2ADA4)
+    if not adjacent or adjacent[0] != 2 or vsyms[adjacent[1]][0] != "cmnViewSettingNodeRootSetupUSBConnection":
+        raise ValueError("viewUnified2 Tab 1 array is no longer followed by SetupUSBConnection")
+    children = ("cmnViewSettingNodeRootExposureCompensation",
+                "cmnViewSettingNodeRootISOSensitivity",
+                "cmnViewSettingNodeRootMeteringMode",
+                "cmnViewSettingNodeRootFaceDetectionInMulti",
+                "cmnViewSettingNodeRootCustomExposureStep")
+    for index, name in enumerate(children):
+        entry = vrel.get(0xC2B644+4*index)
+        if not entry or entry[0] != 2 or vsyms[entry[1]][0] != name:
+            raise ValueError(f"viewUnified2 6/11 row {index} != {name}")
+    spare = vrel.get(0xC2B658)
+    if not spare or spare[0] != 23:
+        raise ValueError("viewUnified2 6/11 page lost its dynamic sixth slot")
+    bss = vs[".bss"]
+    for node in (page_nodes[5], page_nodes[6]):
+        if not bss[0] <= node < bss[0]+bss[2]:
+            raise ValueError(f"viewUnified2 page node {node:#x} moved out of .bss")
+    if RUNTIME_FILES_BY_FIRMWARE[FIRMWARES[0]]["/usr/lib/viewUnified2.so"] != \
+       RUNTIME_FILES_BY_FIRMWARE[FIRMWARES[1]]["/usr/lib/viewUnified2.so"]:
+        raise ValueError("viewUnified2.so differs between 2.02 and 2.03")
+    print("Four exposure nodes, derived AEL vtable/properties and default option arrays verified.")
+    print("Tab 1 eleven-page table, index 5/6, adjacent array and 6/11 five-row children verified.")
 
 
 def verify(path, allowed):
@@ -72,6 +229,7 @@ def check(fixtures, views, wlan):
     assert view[0x314620:0x314622] == bytes.fromhex("05 22")
     assert view[0x314A34:0x314A36] == bytes.fromhex("0a 22")
     assert struct.unpack_from("<I", view, 0xC31D68-0x8000)[0] == 0xDBB600
+    check_exposure_nodes(caution, view)
     print("Min SS constructor, base virtual slots, menu init call and static five-row candidate verified.")
     print("Firmware SHA-256, patch sites and PLT links verified.")
 

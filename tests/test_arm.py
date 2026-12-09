@@ -25,10 +25,17 @@ INIT, BACKUP_READ, WIFI = 0xB8E83C, 0x1204, 0xD778E4
 BASE_VT, SUBNODE = CAUTION+0xFAB968, CAUTION+0xB8E7DD
 ISO, EV, METER, MINSS_NODE = (CAUTION+n for n in (0x10E7D54,0x10EA7D8,0x10E818C,0x10E81B4))
 MINSS_VT, MINSS_PROPS = BASE_VT, CAUTION+0x1110178
+FACE, STEP, SPOT, AEL, STD = (CAUTION+n for n in
+    (0x10EA328, 0x10EC0B0, 0x10E8E10, 0x10EB110, 0x10EA8C8))
+AEL_VT = CAUTION+0xFB2C28
+SPOT_PROPS, AEL_PROPS, STD_PROPS = (CAUTION+n for n in (0x10F069C, 0x110B574, 0x11275A4))
+TAB1, PAGE6, FLASH, P6ROWS = VIEW+0xC2AD78, VIEW+0xDB1DF8, VIEW+0xDB036C, VIEW+0xC2B644
+TAB1_NODES = (0xDB02A4, 0xDB02CC, 0xDB02F4, 0xDB1328, 0xDB0344, 0xDB1DF8,
+              0xDB036C, 0xDB26B8, 0xDB0C0C, 0xDB5698, 0xDB3768)
 NATIVE_INIT = bytes.fromhex("2d e9 f0 4f 87 b0 00 af 99 46 00 23")
 NATIVE_BACKUP = bytes.fromhex("80 b5 84 b0 02 af 07 f1 08 03 4f f0 ff 32")
 B, C, MENU = 0x00A5000B, 0x00A5000C, 0x01071C54
-ENABLED = b"min_ss=1\nwifi_5g=1\nwifi_b=13\nwifi_c=24\n"
+ENABLED = b"exposure=1\nwifi_5g=1\nwifi_b=13\nwifi_c=24\n"
 
 
 def load(u, base, data):
@@ -191,10 +198,71 @@ class Replay:
         assert self.u.mem_read(SCRATCH,4) == bytes([value,0xa5,0xa5,0xa5])
 
 
+def prepare_exposure_tree(arm, late=False):
+    """Synthesize the runtime Tab 1 shape: eleven page nodes, an eleven-page
+    table and the stock five-row 6/11 Exposure page."""
+    stub1, stub0, stubself = SCRATCH+0x1000, SCRATCH+0x1008, SCRATCH+0x1010
+    arm.u.mem_write(stub1, bytes.fromhex("01 20 70 47"))
+    arm.u.mem_write(stub0, bytes.fromhex("00 20 70 47"))
+    arm.u.mem_write(stubself, bytes.fromhex("70 47"))
+    for table in (BASE_VT, CAUTION+0xFB2C28):
+        for off, entry in ((0x28, stub0), (0x8c, stub1), (0x94, stub1),
+                           (0xac, stub1), (0xb8, stub1), (0xfc, stub1),
+                           (0xe4, stubself)):
+            arm.put(table+off, entry|1)
+    # Unicorn does not apply CautionConfig's RELATIVE vtable slots.
+    arm.put(CAUTION+0xFB2C28+0xf0, CAUTION+0xB8E7DD)
+    arm.put(CAUTION+0xFB2C28+0xf8, CAUTION+INIT+1)
+
+    def node(address, vtable, properties, children=0, count=0,
+             parent=0, depth=0, sort=0, order=0, serial=0, state=0):
+        arm.put(address, vtable, children, count, properties, parent,
+                depth, sort, order, serial, state)
+
+    leaf = SCRATCH+0x2000
+    for i in range(12):
+        node(leaf+i*0x40, BASE_VT, 0x2000+i)
+    options = (SCRATCH+0x3000, SCRATCH+0x3040, SCRATCH+0x3080, SCRATCH+0x30C0)
+    arm.put(options[0], leaf)
+    arm.put(options[1], leaf+0x40, leaf+0x80)
+    arm.put(options[2], leaf+0xC0, leaf+0x100, leaf+0x140)
+    page1 = SCRATCH+0x3200
+    node(page1, BASE_VT, 0x3200)
+    arm.put(options[3], page1)
+
+    rows = (EV, ISO, METER, FACE, STEP)
+    for i, address in enumerate(rows):
+        node(address, BASE_VT, 0x100+i)
+    node(MINSS_NODE, BASE_VT, MINSS_PROPS, options[0], 1)
+    node(SPOT, BASE_VT, SPOT_PROPS, options[1], 2)
+    node(AEL, CAUTION+0xFB2C28, AEL_PROPS, options[2], 3)
+    node(STD, BASE_VT, STD_PROPS, options[3], 1)
+
+    node(PAGE6, BASE_VT, SCRATCH+0x800, P6ROWS, 5)
+    arm.put(P6ROWS, *rows)
+    owner = SCRATCH+0x400
+    node(owner, BASE_VT, 0x700, TAB1, 11, depth=2 if late else 0)
+    for i, vma in enumerate(TAB1_NODES):
+        address = VIEW+vma
+        if address not in (PAGE6, FLASH):
+            node(address, BASE_VT, 0x500+i)
+        arm.put(TAB1+4*i, address)
+    node(FLASH, BASE_VT, 0x600)
+    if late:
+        for i, vma in enumerate(TAB1_NODES):
+            address = VIEW+vma
+            arm.put(address+16, owner, 3, 0xffffffff, i+1, i+1, 1)
+        for i, address in enumerate(rows):
+            arm.put(address+16, PAGE6, 4, 0xffffffff, i+1, i+1, 1)
+    return owner
+
+
 class Prototype(unittest.TestCase):
     def test_scope_configuration_and_deferred_module(self):
         for kwargs in ({"comm":b"other\n"}, {"version":b"30110_07.2027010101\n"},
-                       {"config":None}, {"config":b"min_ss=1\nmin_ss=0\n"}):
+                       {"config":None}, {"config":b"exposure=0\nwifi_5g=0\n"},
+                       {"config":b"exposure=1\nexposure=0\n"},
+                       {"config":b"min_ss=1\n"}):
             arm = Replay(**kwargs)
             arm.call(arm.init)
             self.assertEqual(arm.u.mem_read(CAUTION+INIT,12),NATIVE_INIT)
@@ -265,19 +333,19 @@ class Prototype(unittest.TestCase):
         arm.call(arm.init)
         self.assertEqual(arm.u.mem_read(CAUTION+WIFI,1),b"\x20")
         arm.read(MENU,0xfffffff9,0x63)
-        arm = Replay(config=b"min_ss=1\n")
+        arm = Replay(config=b"exposure=1\n")
         arm.u.mem_write(CAUTION+INIT+11,b"\x24")
         arm.call(arm.init)
         self.assertEqual(arm.u.mem_read(CAUTION+INIT,4),NATIVE_INIT[:4])
         self.assertEqual(arm.word(BASE_VT+0xf0),SUBNODE)
-        arm = Replay(config=b"min_ss=1\n")
+        arm = Replay(config=b"exposure=1\n")
         arm.put(BASE_VT+0xec, 0x1234)
         arm.call(arm.init)
         self.assertEqual(arm.word(BASE_VT+0xf0),SUBNODE)
         self.assertIn(b"lookup slot gate failed",arm.paths["/tmp/zvm_mod.log"])
 
     def test_real_native_init_exposure_matching_and_idempotence(self):
-        arm = Replay(config=b"min_ss=1\n")
+        arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         self.assertNotEqual(arm.u.mem_read(CAUTION+INIT,4),NATIVE_INIT[:4])
         vt, misc, parent, children = SCRATCH, SCRATCH+0x300, SCRATCH+0x400, SCRATCH+0x500
@@ -329,8 +397,317 @@ class Prototype(unittest.TestCase):
         self.assertIn(b"skip=has_ev=0",log)
         self.assertEqual(log.count(b"init entered"),1)
 
+    def check_assembled_pages(self, arm, owner, depth=2):
+        tab1 = arm.symbols["tab1_pages"]
+        page2 = arm.symbols["page2"]
+        page2_children = arm.symbols["page2_children"]
+        exposure6 = arm.symbols["exposure6"]
+        self.assertEqual(arm.word(owner+4), tab1)
+        self.assertEqual(arm.word(owner+8), 12)
+        pages = struct.unpack("<12I", arm.u.mem_read(tab1, 48))
+        self.assertEqual(pages[:6], tuple(VIEW+n for n in TAB1_NODES[:6]))
+        self.assertEqual(pages[6], page2)
+        self.assertEqual(pages[7:], tuple(VIEW+n for n in TAB1_NODES[6:]))
+        self.assertEqual(arm.word(page2), BASE_VT)
+        self.assertEqual(arm.word(page2+4), page2_children)
+        self.assertEqual(arm.word(page2+8), 3)
+        self.assertEqual(arm.word(page2+12), SCRATCH+0x800)
+        self.assertEqual((arm.word(page2+16), arm.word(page2+20)), (owner, depth))
+        self.assertEqual((arm.word(page2+24), arm.word(page2+28),
+                          arm.word(page2+32), arm.word(page2+36)), (0xffffffff, 7, 7, 1))
+        self.assertEqual(struct.unpack("<3I", arm.u.mem_read(page2_children, 12)),
+                         (STEP, AEL, STD))
+        for address, serial in ((STEP, 1), (AEL, 2), (STD, 3)):
+            self.assertEqual(arm.word(address+16), page2)
+            self.assertEqual((arm.word(address+28), arm.word(address+32),
+                              arm.word(address+36)), (serial, serial, 1))
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (exposure6, 6))
+        rows = struct.unpack("<6I", arm.u.mem_read(exposure6, 24))
+        self.assertEqual(rows, (EV, ISO, MINSS_NODE, METER, FACE, SPOT))
+        for i, address in enumerate(rows):
+            self.assertEqual(arm.word(address+16), PAGE6)
+            self.assertEqual((arm.word(address+28), arm.word(address+32)), (i+1, i+1))
+        self.assertEqual((arm.word(FLASH+28), arm.word(FLASH+32)), (8, 8))
+        self.assertEqual(arm.word(STEP+16), page2)
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertEqual(log.count(b"tab1 owner"), 1)
+        self.assertEqual(log.count(b"tab1 expanded to 12 pages"), 1)
+        self.assertIn(b"page 6/12 assembled rows=6", log)
+        self.assertIn(b"page 7/12 assembled rows=3", log)
+
+    def test_tab1_twelve_page_early_and_idempotent(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        self.check_assembled_pages(arm, owner)
+        pages = arm.u.mem_read(arm.symbols["tab1_pages"], 48)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        self.assertEqual(arm.u.mem_read(arm.symbols["tab1_pages"], 48), pages)
+        self.assertEqual(arm.word(owner+8), 12)
+        self.assertEqual(arm.paths["/tmp/zvm_mod.log"].count(b"tab1 expanded"), 1)
+
+    def test_tab1_stock_init_failure_leaves_pages_unexpanded(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        flash_vtable = SCRATCH+0x1500
+        arm.u.mem_write(flash_vtable, bytes(arm.u.mem_read(BASE_VT, 0x100)))
+        arm.put(flash_vtable+0xf8, (SCRATCH+0x1008)|1)
+        arm.put(FLASH, flash_vtable)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 0)
+        self.assertEqual((arm.word(owner+4), arm.word(owner+8)), (TAB1, 11))
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        self.assertEqual(arm.word(STEP+16), PAGE6)
+        self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
+
+    def test_tab1_extension_init_failure_keeps_early_minss_fallback(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        arm.put(AEL_VT+0xf8, (SCRATCH+0x1008)|1)
+        spot_option = arm.word(arm.word(SPOT+4))
+        before = arm.u.mem_read(spot_option, 40)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        self.assertEqual((arm.word(owner+4), arm.word(owner+8)), (TAB1, 11))
+        self.assertEqual(arm.word(PAGE6+8), 6)
+        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(PAGE6+4), 24)),
+                         (EV, ISO, MINSS_NODE, METER, FACE, STEP))
+        self.assertEqual(arm.word(STEP+16), PAGE6)
+        self.assertEqual(arm.u.mem_read(spot_option, 40), before)
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"page 7/12 init failed; tab1 restored", log)
+        self.assertNotIn(b"tab1 expanded", log)
+
+    def test_tab1_twelve_page_late_after_minss_fallback(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        hook = arm.symbols["children_hook"]
+        # Late lookup on the stock 6/11 page first uses the verified Min SS
+        # fallback; Tab 1 expansion must then still rebuild both pages.
+        self.assertEqual(arm.call(hook, PAGE6, out, count), 1)
+        self.assertEqual(arm.word(count), 6)
+        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(out), 24)),
+                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
+        self.assertEqual(arm.call(hook, owner, out, count), 1)
+        self.assertEqual(arm.word(count), 12)
+        self.assertEqual(arm.word(out), arm.symbols["tab1_pages"])
+        self.check_assembled_pages(arm, owner, depth=3)
+        pages = arm.u.mem_read(arm.symbols["tab1_pages"], 48)
+        self.assertEqual(arm.call(hook, owner, out, count), 1)
+        self.assertEqual(arm.u.mem_read(arm.symbols["tab1_pages"], 48), pages)
+        self.assertEqual(arm.paths["/tmp/zvm_mod.log"].count(b"tab1 expanded"), 1)
+
+    def test_tab1_gate_failure_falls_back_to_minss_only(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        arm.put(PAGE6+12, 0)  # The original page no longer carries a title.
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        self.assertEqual(arm.word(owner+4), TAB1)
+        self.assertEqual(arm.word(owner+8), 11)
+        self.assertEqual(arm.word(PAGE6+8), 6)
+        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(PAGE6+4), 24)),
+                         (EV, ISO, MINSS_NODE, METER, FACE, STEP))
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"tab1 gate failed; fallback=minss_only", log)
+        self.assertIn(b"applied=1 init inserted", log)
+        self.assertNotIn(b"tab1 expanded", log)
+
+    def test_tab1_late_not_ready_page_leaves_no_half_state(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        arm.put(PAGE6+20, 0)  # page depth not published yet
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual(arm.word(out), TAB1)
+        self.assertEqual(arm.word(count), 11)
+        self.assertEqual(arm.word(PAGE6+4), P6ROWS)
+        self.assertEqual(arm.word(PAGE6+8), 5)
+        self.assertEqual(struct.unpack("<5I", arm.u.mem_read(P6ROWS, 20)),
+                         (EV, ISO, METER, FACE, STEP))
+        self.assertEqual((arm.word(METER+28), arm.word(METER+32)), (3, 3))
+        self.assertEqual(arm.word(STEP+16), PAGE6)
+        self.assertEqual(arm.word(MINSS_NODE+16), 0)
+        self.assertEqual(arm.word(SPOT+16), 0)
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"gate page6 depth", log)
+        self.assertNotIn(b"tab1 gate failed; fallback=minss_only", log)
+        self.assertNotIn(b"tab1 expanded", log)
+
+    def test_tab1_late_page7_init_failure_rolls_back_page6(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        arm.put(CAUTION+0xFB2C28+0xf8, (SCRATCH+0x1008)|1)  # AEL init returns 0
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual(arm.word(count), 11)
+        self.assertEqual(arm.word(PAGE6+4), P6ROWS)
+        self.assertEqual(arm.word(PAGE6+8), 5)
+        self.assertEqual(struct.unpack("<5I", arm.u.mem_read(P6ROWS, 20)),
+                         (EV, ISO, METER, FACE, STEP))
+        self.assertEqual(arm.word(STEP+16), PAGE6)
+        self.assertEqual((arm.word(METER+28), arm.word(METER+32)), (3, 3))
+        self.assertEqual(arm.word(MINSS_NODE+16), 0)
+        self.assertEqual(arm.word(SPOT+16), 0)
+        self.assertEqual(arm.word(arm.symbols["page2"]+16), 0)
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"page 7/12 init failed; tab1 restored", log)
+        self.assertNotIn(b"tab1 expanded", log)
+
+    def test_tab1_late_failure_restores_nested_option_nodes(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        # Fail inside Exposure Standard after its first calibration row and the
+        # other exposure subtrees have been initialized.
+        page1 = arm.word(arm.word(STD+4))
+        good, failing, options = (SCRATCH+n for n in (0x3900, 0x3940, 0x3980))
+        vtable = SCRATCH+0x1600
+        arm.u.mem_write(vtable, bytes(arm.u.mem_read(BASE_VT, 0x100)))
+        arm.put(vtable+0xf8, (SCRATCH+0x1008)|1)
+        arm.put(good, BASE_VT, 0, 0, 0x3900, 0, 0, 0, 0, 0, 0)
+        arm.put(failing, vtable, 0, 0, 0x3940, 0, 0, 0, 0, 0, 0)
+        arm.put(options, good, failing)
+        arm.put(page1+4, options, 2)
+        nodes = (PAGE6, STEP, MINSS_NODE, SPOT, AEL, STD, page1, good, failing,
+                 arm.word(arm.word(MINSS_NODE+4)), arm.word(arm.word(SPOT+4)),
+                 arm.word(arm.word(AEL+4)))
+        before = [arm.u.mem_read(node, 40) for node in nodes]
+
+        def fail_after_native_write(u, address, size, _):
+            if u.reg_read(UC_ARM_REG_R0) == failing:
+                arm.put(options, failing)
+                arm.put(PAGE6+24, 99)
+
+        arm.u.hook_add(UC_HOOK_CODE, fail_after_native_write,
+                       begin=SCRATCH+0x1008, end=SCRATCH+0x1008)
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual((arm.word(out), arm.word(count)), (TAB1, 11))
+        self.assertEqual([arm.u.mem_read(node, 40) for node in nodes], before)
+        self.assertEqual((arm.word(options), arm.word(options+4)), (good, failing))
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"page 7/12 init failed; tab1 restored", log)
+        self.assertNotIn(b"tab1 expanded", log)
+
+    def test_tab1_late_keeps_unselectable_stock_rows_and_pages(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        # The native initializer uses -1 for an item without a selection
+        # ordinal even when its state field remains set.
+        arm.put(METER+28, 0xffffffff, 3, 1)
+        arm.put(FACE+28, 3)
+        arm.put(STEP+28, 0xffffffff, 5, 0)
+        arm.put(FLASH+28, 0xffffffff, 7, 0)
+        arm.put(owner+24, 8)
+        arm.put(PAGE6+24, 4)
+        for i, offset in enumerate(TAB1_NODES[7:], start=7):
+            arm.put(VIEW+offset+28, i)
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual(arm.word(count), 12)
+        self.assertEqual((arm.word(owner+24), arm.word(PAGE6+24)), (9, 5))
+        rows = (METER, FACE, SPOT, STEP, AEL, STD, FLASH, VIEW+TAB1_NODES[7])
+        expected = ((0xffffffff, 4, 1), (4, 5, 1), (5, 6, 1), (0xffffffff, 1, 0),
+                    (1, 2, 1), (2, 3, 1), (0xffffffff, 8, 0), (8, 9, 1))
+        for address, state in zip(rows, expected):
+            with self.subTest(address=hex(address)):
+                self.assertEqual(struct.unpack("<3I", arm.u.mem_read(address+28, 12)), state)
+
+    def test_tab1_late_rollback_preserves_minss_fallback(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        hook = arm.symbols["children_hook"]
+        self.assertEqual(arm.call(hook, PAGE6, out, count), 1)
+        fallback = arm.word(out)
+        self.assertEqual(arm.word(count), 6)
+        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(fallback, 24)),
+                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
+        arm.put(CAUTION+0xFB2C28+0xf8, (SCRATCH+0x1008)|1)  # AEL init returns 0
+        self.assertEqual(arm.call(hook, owner, out, count), 1)
+        self.assertEqual(arm.word(count), 11)
+        self.assertEqual(arm.word(PAGE6+4), fallback)
+        self.assertEqual(arm.word(PAGE6+8), 6)
+        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(fallback, 24)),
+                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
+        self.assertEqual((arm.word(MINSS_NODE+16), arm.word(MINSS_NODE+28),
+                          arm.word(MINSS_NODE+32)), (PAGE6, 6, 6))
+        self.assertEqual(arm.word(STEP+16), PAGE6)
+        self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
+
+    def test_tab1_gate_never_writes_the_stock_page(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        arm.put(PAGE6+8, 4)         # unpublished count; five rows behind it
+        arm.put(SPOT+12, 0)         # spot properties gate fails
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        arm.call(arm.symbols["children_hook"], owner, out, count)
+        self.assertEqual(arm.word(count), 11)
+        self.assertEqual(arm.word(PAGE6+8), 4)
+        self.assertIn(b"gate spot properties", arm.paths["/tmp/zvm_mod.log"])
+        self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
+
+    def test_tab1_requires_ready_ael_and_standard_options(self):
+        for node, gate in ((AEL, b"gate ael options"), (STD, b"gate std options")):
+            arm = Replay(config=b"exposure=1\n")
+            arm.call(arm.init)
+            owner = prepare_exposure_tree(arm, late=True)
+            arm.put(node+4, 0, 0)
+            out, count = SCRATCH+0x3800, SCRATCH+0x3808
+            arm.call(arm.symbols["children_hook"], owner, out, count)
+            self.assertEqual(arm.word(count), 11)
+            self.assertEqual(arm.word(PAGE6+8), 5)
+            self.assertIn(gate, arm.paths["/tmp/zvm_mod.log"])
+            self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
+
+    def test_view_mapping_published_before_first_tab1_access(self):
+        for late in (False, True):
+            with self.subTest(late=late):
+                arm = Replay(config=b"exposure=1\n")
+                full = arm.paths["/proc/self/maps"]
+                arm.paths["/proc/self/maps"] = b"\n".join(
+                    line for line in full.split(b"\n") if b"viewUnified2.so" not in line)
+                arm.call(arm.init)
+                self.assertEqual(arm.word(arm.symbols["view_base"]), 0)
+                arm.paths["/proc/self/maps"] = full
+                owner = prepare_exposure_tree(arm, late=late)
+                if late:
+                    out, count = SCRATCH+0x3800, SCRATCH+0x3808
+                    arm.call(arm.symbols["children_hook"], owner, out, count)
+                    self.assertEqual(arm.word(count), 12)
+                else:
+                    self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+                    self.assertEqual(arm.word(owner+8), 12)
+                self.assertIn(b"tab1 expanded to 12 pages",
+                              arm.paths["/tmp/zvm_mod.log"])
+
+    def test_four_exposure_node_gates(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        for address, vtable, properties in (
+                (MINSS_NODE, MINSS_VT, MINSS_PROPS),
+                (SPOT, BASE_VT, SPOT_PROPS),
+                (AEL, AEL_VT, AEL_PROPS),
+                (STD, BASE_VT, STD_PROPS)):
+            self.assertEqual(arm.word(address), vtable)
+            self.assertEqual(arm.word(address+12), properties)
+        arm.put(SPOT, 0x1234)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        self.assertEqual(arm.word(owner+8), 11)
+        self.assertIn(b"gate spot vtable", arm.paths["/tmp/zvm_mod.log"])
+
     def test_native_root_init_before_preload_then_stock_count_lookup(self):
-        arm = Replay(config=b"min_ss=1\n")
+        arm = Replay(config=b"exposure=1\n")
         parent, children = VIEW+0xDBB600, VIEW+0xC2F11C
         face, ael = CAUTION+0x10EA328, CAUTION+0x10EB110
         members = (EV, ISO, METER, face, ael)

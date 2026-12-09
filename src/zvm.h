@@ -5,7 +5,7 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 typedef int i32;
 
-struct Config { u32 min_ss, wifi_5g, wifi_b, wifi_c; };
+struct Config { u32 exposure, wifi_5g, wifi_b, wifi_c; };
 struct Node {
     const u32 *vtable;
     struct Node **children;
@@ -18,16 +18,40 @@ _Static_assert(sizeof(struct Node) == 40, "Sony ARM menu node ABI");
 _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children ABI");
 
 #define PAGE_SIZE 4096u
-#define MINSS_NODE 0x10e81b4u
-#define ISO_NODE 0x10e7d54u
-#define EXPOSURE_NODE 0x10ea7d8u
-#define METERING_NODE 0x10e818cu
-#define MINSS_PROPERTIES 0x1110178u
-#define MINSS_VTABLE 0xfab968u
+
+/* CmnViewSettingNode objects and the shared base vtable (object vptr). */
 #define BASE_VTABLE 0xfab968u
-#define CHILDREN_SLOT 60
-#define STOCK_CHILDREN 0xb8e7ddu
 #define INIT_VA 0xb8e83cu
+#define STOCK_CHILDREN 0xb8e7ddu
+#define CHILDREN_SLOT 60
+
+/* Existing six-row Exposure page (Tab 1 index 5, 6/11). */
+#define EXPOSURE_NODE 0x10ea7d8u
+#define ISO_NODE 0x10e7d54u
+#define METERING_NODE 0x10e818cu
+#define FACE_NODE 0x10ea328u
+#define CUSTOM_STEP_NODE 0x10ec0b0u
+
+/* The four unlocked rows. */
+#define MINSS_NODE 0x10e81b4u
+#define MINSS_PROPERTIES 0x1110178u
+#define MINSS_VTABLE BASE_VTABLE
+#define SPOT_NODE 0x10e8e10u
+#define SPOT_PROPERTIES 0x10f069cu
+#define AEL_NODE 0x10eb110u
+#define AEL_VTABLE 0xfb2c28u   /* _ZTV29CmnViewSettingNodeAelWShutter + 8 */
+#define AEL_PROPERTIES 0x110b574u
+#define STD_NODE 0x10ea8c8u
+#define STD_PROPERTIES 0x11275a4u
+
+/* Tab 1 page table in viewUnified2.so.  The 12th static slot belongs to the
+   adjacent SetupUSBConnection array and must never be written. */
+#define TAB1_PAGES 0xc2ad78u
+#define TAB1_PAGE_EXPOSURE 0xdb1df8u
+#define TAB1_PAGE_FLASH 0xdb036cu
+#define TAB1_PAGE_COUNT 11
+#define EXPOSURE_CHILDREN 0xc2b644u
+
 #define WIFI_VA 0xd778e4u
 #define BACKUP_READ_VA 0x1204u
 #define WLAN_B 0x00a5000bu
