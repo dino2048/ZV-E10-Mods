@@ -50,7 +50,6 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 #define TAB1_PAGE_EXPOSURE 0xdb1df8u
 #define TAB1_PAGE_FLASH 0xdb036cu
 #define TAB1_PAGE_COUNT 11
-#define EXPOSURE_CHILDREN 0xc2b644u
 
 #define WIFI_VA 0xd778e4u
 #define BACKUP_READ_VA 0x1204u

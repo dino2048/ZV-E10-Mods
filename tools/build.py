@@ -54,14 +54,18 @@ def main():
     BUILD.mkdir(exist_ok=True)
     flags = ["-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
              "-fPIC", "-fno-stack-protector", "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror"]
-    for source in ("sys.S", "zvm.c"):
+    sources = ("sys.S", "zvm.c")
+    for source in sources:
         run(tool("gcc"), *flags, "-c", SOURCE / source, "-o", BUILD / (source + ".o"))
     out = BUILD / "libzvm_preload.so"
     run(tool("ld"), "-shared", "-Bsymbolic", "-z", "noexecstack", "-z", "separate-code",
-        "-init", "zvm_init", "-soname", out.name, "-o", out, BUILD / "zvm.c.o", BUILD / "sys.S.o")
+        "-init", "zvm_init", "-soname", out.name, "-o", out,
+        *(BUILD / (source + ".o") for source in sources))
     if run(tool("nm"), "-u", out).strip():
         raise ValueError("Unresolved imports")
     data, init = check_elf(out)
+    if len(data) >= 65536:
+        raise ValueError("Preload exceeds the upload-file size limit")
     manifest = {"firmwares": ["30110_05.2025031501", "30110_06.2026060501"], "file": out.name,
                 "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                 "dt_init": hex(init), "dt_needed": []}

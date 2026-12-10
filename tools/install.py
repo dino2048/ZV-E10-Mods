@@ -289,7 +289,7 @@ def configure(data):
         if not line or line.startswith("#"):
             continue
         key, sep, value = line.partition("=")
-        maximum = {"exposure": 1, "wifi_5g": 1, "wifi_b": 26, "wifi_c": 26}.get(key)
+        maximum = {"exposure": 1, "wifi_5g": 1, "wifi_b": 26, "wifi_c": 26, "lcd_cal": 1}.get(key)
         if not sep or maximum is None or key in pairs or not re.fullmatch(r"[0-9]+", value):
             raise ValueError(f"Invalid zvm.cfg entry: {key}")
         if not (0 if maximum == 1 else 1) <= int(value) <= maximum:

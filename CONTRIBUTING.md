@@ -9,7 +9,7 @@ python -B tests/check_firmware.py --minss-fixtures MINSS --view-fixtures VIEWS -
 python -B tests/test_arm.py --minss-fixtures MINSS --view-fixtures VIEWS --wlan-fixtures WLAN
 ```
 
-Use directories containing the following 2.02 files. Obtain files from an existing backup and keep them outside version control.
+Use directories containing the following files from an existing backup and keep them outside version control. Pass `--firmware 2.03` to both firmware tools when using 2.03 libraries.
 
 | Argument | Files |
 | --- | --- |

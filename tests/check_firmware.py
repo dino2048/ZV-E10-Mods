@@ -177,12 +177,13 @@ def verify(path, allowed):
     return data
 
 
-def check(fixtures, views, wlan):
+def check(fixtures, views, wlan, firmware="2.02"):
     for name, directory, checksum in (
         ("viewUnified2.so", views, RUNTIME_FILES["/usr/lib/viewUnified2.so"]),
         ("viewUnified4.so", views, "ed8b50adec8192879611f300157cd03d57290e0e1ee636bcaea10fd4c560d41a"),
         ("viewUnified7.so", fixtures, "d5af76a6c0b5e2a75db53315fd0d414cf0701ab467a0bc0f7fd3e95f9d7e8d9f"),
-        ("libObj.so", fixtures, RUNTIME_FILES["/usr/lib/libObj.so"]),
+        ("libObj.so", fixtures, RUNTIME_FILES["/usr/lib/libObj.so"] if firmware == "2.02" else
+         "cfdc59b94fa56116e9d99154ca03a2c1aaf6039dd272679b78b0b76e21c722ac"),
         ("libbackup.so", wlan, RUNTIME_FILES["/usr/lib/libbackup.so"]),
         ("libWlanResource.so", wlan, RUNTIME_FILES["/usr/lib/libWlanResource.so"]),
     ):
@@ -203,7 +204,7 @@ def check(fixtures, views, wlan):
     print(f"libbackup+0x1204 {backup.hex(' ')}")
     for name, directory, slot, symbol in (
         ("viewUnified2.so", views, "00c1af78", "_ZN13BackupManager9Bkup_ReadEiPv"),
-        ("libObj.so", fixtures, "013d99b0", "Backup_read"),
+        ("libObj.so", fixtures, "013d99b0" if firmware == "2.02" else "013d99f8", "Backup_read"),
         ("libWlanResource.so", wlan, "00008208", "Backup_read"),
     ):
         rel = run(tool("readelf"), "-Wr", directory/name)
@@ -229,6 +230,12 @@ def check(fixtures, views, wlan):
     assert view[0x314620:0x314622] == bytes.fromhex("05 22")
     assert view[0x314A34:0x314A36] == bytes.fromhex("0a 22")
     assert struct.unpack_from("<I", view, 0xC31D68-0x8000)[0] == 0xDBB600
+    assert view[0x861EF8:0x861EFC] == bytes.fromhex("ff f7 9c fe")
+    assert view[0x5BCBF8:0x5BCBFC] == bytes.fromhex("79 f6 e2 f8")
+    assert tuple(read_u32(view, 0xBB0578+slot) for slot in (0x18, 0x1c, 0x2c)) == (
+        0x5BCC59, 0x5BCC67, 0x5BCBE3)
+    obj = (fixtures/"libObj.so").read_bytes()
+    assert obj[0x140FB8:0x140FC0] == bytes.fromhex("80 b5 00 af ff f7 c0 ff")
     check_exposure_nodes(caution, view)
     print("Min SS constructor, base virtual slots, menu init call and static five-row candidate verified.")
     print("Firmware SHA-256, patch sites and PLT links verified.")
@@ -239,5 +246,6 @@ if __name__ == "__main__":
     parser.add_argument("--minss-fixtures", type=Path, required=True)
     parser.add_argument("--view-fixtures", type=Path, required=True)
     parser.add_argument("--wlan-fixtures", type=Path, default=ROOT/"build/fixtures")
+    parser.add_argument("--firmware", default="2.02", choices=("2.02", "2.03"))
     args = parser.parse_args()
-    check(args.minss_fixtures, args.view_fixtures, args.wlan_fixtures)
+    check(args.minss_fixtures, args.view_fixtures, args.wlan_fixtures, args.firmware)

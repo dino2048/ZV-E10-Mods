@@ -1,85 +1,97 @@
-# ZV-E10-Mods
+<h1 align="center">📸 ZV-E10 Mods</h1>
 
-**English** | [简体中文](README.zh-CN.md)
+<p align="center">中文 · <a href="README.en.md">English</a></p>
 
-In-memory native feature unlocks for the first-generation Sony ZV-E10 (firmware **2.02 / 2.03**). Includes two independently toggleable modules: Sony’s native **two-page Exposure menu** (ISO AUTO Min. SS, Spot Metering Link, AEL with Shutter, Exposure Standard) and an in-memory **5 GHz Wi-Fi** unlock.
+<p align="center">
+  <strong>第一代 Sony ZV-E10 原厂功能解锁插件</strong><br>
+  两页曝光菜单 · 5 GHz Wi-Fi · 仅在运行内存中生效
+</p>
 
-Normal installation, runtime, and removal make **zero writes to `/usr` system files** and **zero writes to Sony Backup properties**. Everything runs inside `im.elf` RAM and coexists cleanly with [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT).
+<p align="center">
+  <img alt="支持固件 2.02 和 2.03" src="https://img.shields.io/badge/Firmware-2.02%20%7C%202.03-2563eb?style=flat-square">
+  <a href="https://github.com/dino2048/ZV-E10-Mods/releases"><img alt="GitHub Releases" src="https://img.shields.io/github/v/release/dino2048/ZV-E10-Mods?style=flat-square"></a>
+  <a href="LICENSE"><img alt="GPLv3" src="https://img.shields.io/badge/License-GPLv3-16a34a?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Mods/stargazers"><img alt="GitHub 星标数" src="https://img.shields.io/github/stars/dino2048/ZV-E10-Mods?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Mods/issues"><img alt="GitHub 开放议题数" src="https://img.shields.io/github/issues/dino2048/ZV-E10-Mods?style=flat-square"></a>
+</p>
 
-## Features
+<p align="center">
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#近期更新">近期更新</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#支持固件">支持固件</a> ·
+  <a href="docs/technical.zh-CN.md">运行机制与旧版迁移</a>
+</p>
 
-### 1. Native two-page Exposure menu
+## 核心功能
 
-Sony’s firmware already contains the native exposure nodes used by the A6400 / A6600 / A7C, simply hidden or left out of the ZV-E10’s eleven-page Tab 1 layout. Enabling `exposure=1` restores the vendor’s **twelve-page** layout and fills two Exposure pages:
+### 🎛️ 原厂两页「曝光」菜单
 
-- **6/12 Exposure (six rows)**: Exposure Compensation, ISO, **ISO AUTO Min. SS**, Metering Mode, Face Priority in Multi Metering, **Spot Metering Point**.
-- **7/12 Exposure (three rows)**: **Exposure Step**, **AEL with Shutter**, **Exposure Standard**.
-- The original Flash page moves from 7/11 to **8/12** automatically.
+索尼固件中原本保留了 A6400 / A6600 / A7C 同款曝光节点，只是在 ZV-E10 的 11 页主菜单布局中被隐藏或省略。开启 `exposure=1` 后，插件还原原厂 **12 页**布局，并将曝光拆成两页：
 
-<img src="docs/images/min-ss-en.jpg" alt="Native Exposure page on Sony ZV-E10 (single-page Min SS layout shown by the earlier release)" width="640">
+- **6/12「曝光」（6 行）**：曝光补偿、ISO、**ISO AUTO 最小速度**、测光模式、多重测光时人脸优先、**点测光点**。
+- **7/12「曝光」（3 行）**：**曝光步级**、**带快门的 AEL**、**曝光标准调整**。
+- 原 7/11 闪光灯页自动后移为 **8/12**。
 
-*The screenshot shows the earlier single-page Min SS release; the two-page layout is pending hardware verification.*
+- **实用场景**：在 **A 档 / P 档 + ISO AUTO** 下可设定最低快门速度（如 `1/60`、`1/250` 或「更快 / 标准 / 更慢」），避免室内人像、街拍或抓拍动态主体时糊片；点测光点可让点测区域跟随对焦点；带快门的 AEL 与曝光标准调整直接复用原厂测光校准控件。
+- **原生体验**：直接使用索尼原厂菜单节点、选项、自动曝光逻辑、设置保存和多语言界面，不新增 UI 资源。
+- **我的菜单**支持从两页曝光中添加条目，并恢复有效的光标位置。
 
-- **Why it matters**: In **A / P mode with ISO AUTO**, set a floor shutter speed (`1/60`, `1/250`, `Faster / Standard / Slower`) to avoid motion blur. Spot Metering Point links spot metering to the focus point; AEL with Shutter and Exposure Standard expose the camera’s stock metering calibration controls.
-- **Native integration**: Uses Sony’s stock menu nodes, options, auto-exposure logic, settings persistence, and camera languages. No new UI resources are added.
-- **Safe fallback**: If the runtime Tab 1 shape does not match the verified eleven-page structure, the plugin skips the page expansion and only inserts Min. SS into the existing 6/11 Exposure page (the previously verified behaviour).
+### 📶 原生 5 GHz Wi-Fi（纯内存版）
 
-### 2. Native 5 GHz Wi-Fi (In-Memory)
+ZV-E10 与一代 A7C 使用相同的无线硬件，固件内同样自带原生 2.4 / 5 GHz 频带菜单。开启 `wifi_5g=1` 后，插件仅在内存中启用原厂频带菜单和无线区域配置，无需修改 `/usr/lib/CautionConfig.so`，也无需写入三项 Backup 属性：
 
-The ZV-E10 shares the same wireless hardware as the original A7C and includes Sony’s hidden 2.4 / 5 GHz band menu. Enabling `wifi_5g=1` activates the band menu and wireless region profile purely in memory—without patching `/usr/lib/CautionConfig.so` on disk or writing the three Backup properties:
+- **实用场景**：可在网络菜单自由切换 **2.4 GHz / 5 GHz**，手机直连传图或连接 5 GHz 路由器远程拍摄的速度明显提升。
+- **按地区可配**：通过 `zvm.cfg` 中的 `wifi_b` / `wifi_c` 即可指定热点与路由器配置（默认 `2 / 22`，对应中国大陆实测配置），卸载插件即恢复原厂状态。
 
-<img src="docs/images/wifi-band-en.jpg" alt="Unlocked native 5 GHz Wi-Fi frequency band menu on Sony ZV-E10" width="640">
+## 近期更新
 
-- **Why it matters**: Switch between **2.4 GHz and 5 GHz** in the native network menu for noticeably faster phone transfers and 5 GHz router remote shooting.
-- **Configurable region profiles**: Set `wifi_b` (hotspot) and `wifi_c` (router) in `zvm.cfg` (defaults `2 / 22`, verified for mainland China). Uninstalling restores stock behavior immediately.
+**v0.2.1 发布候选版**
 
-## Safety & Design
+- 🛠️ 修复曝光扩页后进入「我的菜单 → 添加项目」可能卡死重启的问题。有效的光标位置会恢复，越界时回到安全位置。
+- 📋 曝光菜单节点初始化完成后，可在后续菜单查询时装配完整的两页布局。
 
-- **Opt-in modules**: Both features default to off and are toggled independently in `/setting/zvm/zvm.cfg` (`exposure=0/1`, `wifi_5g=0/1`).
-- **Zero `/usr` or Backup writes**: Standard installation only writes under `/setting/zvm/` and appends one line to `/etc/ld.so.preload`—no `/usr` remounts, no system-library patching, and no Backup writes.
-- **Clean coexistence**: Uninstalling removes only this plugin’s dedicated preload line and leaves [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) untouched.
+## 快速开始
 
-## Supported Firmware & Verification
+首次安装前，用 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 完成双遍 eMMC 原始备份并核对哈希。
 
-| Firmware | Version ID | Status | Session backend |
-| --- | --- | --- | --- |
-| **2.02** | `30110_05.2025031501` | **Full hardware-verified** (12-page two-page Exposure: Min. SS, Spot Metering Point, AEL w/ Shutter, Exposure Standard; in-memory 5 GHz; legacy 5 GHz restore; Custom LUT coexistence) | `terminal` |
-| **2.03** | `30110_06.2026060501` | Hardware-verified for Min. SS, 5 GHz, legacy 5 GHz restore, and Custom LUT coexistence; 12-page Exposure is byte-level & ARM-verified (core libraries byte-identical to 2.02) | `jiritsu` |
-
-> [!NOTE]
-> The AEL with Shutter node and the Spot Metering Point / Exposure Standard nodes are complete native objects in both firmware builds, but their on-camera behaviour (page numbering, persistence, metering effect) still needs a first hardware pass. Check `/tmp/zvm_mod.log` for `tab1 owner`, `tab1 expanded to 12 pages`, `page 6/12 assembled` and `page 7/12 assembled`.
-
-## Getting Started
-
-> [!WARNING]
-> Install only on a camera you own or are authorized to modify. Before any first-time change, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup and verify the hashes offline.
-
-1. **Prepare host tools**: Build or verify the payload per [CONTRIBUTING.md](CONTRIBUTING.md). On macOS without developer tools, install `xcode-select --install` (provides `git`) and `brew install libusb` first.
-2. **Connect & detect**: Start a `ready` service session with [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) and run preflight detection (keep your original backups):
+1. **准备环境**：按 [CONTRIBUTING.md](CONTRIBUTING.md) 构建或准备预编译产物。macOS 用户如未安装开发工具，请先运行 `xcode-select --install`（提供 `git`）和 `brew install libusb`。
+2. **连接并检测**：使用 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 建立 `ready` 服务会话，先执行检测并保留原始备份：
    ```sh
    python -B tools/install.py detect --session-dir SESSION --toolkit-client CLIENT
    ```
-3. **Configure & install**: Copy `zvm.cfg.example`, enable `exposure=1` and/or `wifi_5g=1`, and install using an owner-authorized writable session:
+3. **选择功能并安装**：复制 `zvm.cfg.example`，按需将 `exposure` 和/或 `wifi_5g` 设为 `1`，在机主授权的可写会话中执行安装：
    ```sh
    python -B tools/install.py install --session-dir SESSION --toolkit-client CLIENT --config zvm.cfg
    ```
-4. **Cold boot & verify**: Close the service session cleanly, unplug USB, and **remove the battery to cold-boot** (so warm-boot WBI does not bypass preload). Check the [verification checklist](docs/first-test.zh-CN.md) and `/tmp/zvm_mod.log`.
-5. **Uninstall**: Run `uninstall` with the same session arguments to remove this plugin’s preload line.
+4. **冷启动验收**：正常关闭服务会话，拔掉 USB 并**抠电池冷启动**（避免 WBI 暖启动跳过 preload）。可按[实机核对清单](docs/first-test.zh-CN.md)和 `/tmp/zvm_mod.log` 确认状态。
+5. **卸载**：使用同样的会话参数执行 `uninstall`，即可移除本项目的 preload 行并恢复原厂。
 
-> **AI-assisted install & upgrades**: If you prefer guided setup, have Codex, Claude Code, or another AI assistant read [AGENTS.md](AGENTS.md) and follow the sequence: check host prerequisites → `detect` preflight → owner-authorized `install` with readback → close session and cold-boot. For future upgrades or toggling features, return to the original AI conversation window.
+## 支持固件
 
-## Migrating from the Legacy 5 GHz Patch
+| 固件版本 | 系统标识 | 安装会话后端 |
+| --- | --- | --- |
+| **2.02** | `30110_05.2025031501` | `terminal` |
+| **2.03** | `30110_06.2026060501` | `jiritsu` |
 
-If your camera was previously modified with the [legacy 5 GHz project](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) (which patched `/usr/lib/CautionConfig.so` and Backup directly), `detect` will report the legacy state.
+## 特性与安全
 
-To revert cleanly to stock before switching to the in-memory plugin, run the separate `restore-legacy-5g` command with `--confirm-legacy-restore`, your camera’s three original factory Backup values, and `tools/restore.arm` from the legacy repository (this migration step temporarily remounts `/usr` writable, restores the factory library hash, and remounts read-only). See [architecture and migration notes](docs/technical.zh-CN.md) for details.
+- **独立开关，默认关闭**：两个模块通过 `/setting/zvm/zvm.cfg` 分别控制（`exposure=0/1`、`wifi_5g=0/1`），只开启你需要的功能。
+- **零改原厂固件与 Backup**：日常安装只写入 `/setting/zvm/` 并在 `/etc/ld.so.preload` 追加一行；不重挂 `/usr` 为可写，不改原厂系统库和 Backup 属性。
+- **多插件共存**：卸载时仅移除本项目在 `/etc/ld.so.preload` 中的独占行，与 [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) 完全互不干扰。
 
-## References & Acknowledgements
+## 从旧版 5 GHz 补丁迁移
 
-- [Shangjin-Xiao/zv1-minss-ftp-unlock-notes](https://github.com/Shangjin-Xiao/zv1-minss-ftp-unlock-notes): reference research on unlocking Sony’s native ISO AUTO Min. SS menu on the ZV-1.
+如果你之前安装过直接修改 `/usr/lib/CautionConfig.so` 和 Backup 的[旧版 5 GHz 项目](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)，运行 `detect` 时安装器会自动提示检测到旧版修改。
 
-## Documentation & License
+如需先彻底还原回原厂再切到纯内存版，可使用独立的 `restore-legacy-5g` 命令（需要明确确认 `--confirm-legacy-restore`、本机改动前的三项 Backup 原值，以及旧版项目的 `tools/restore.arm`；该迁移步骤会临时将 `/usr` 重挂为可写并在恢复原厂哈希后切回只读）。详细步骤见[运行机制与旧版迁移](docs/technical.zh-CN.md)。
 
-- [Architecture & migration (zh-CN)](docs/technical.zh-CN.md) · [Verification checklist (zh-CN)](docs/first-test.zh-CN.md) · [Build & test](CONTRIBUTING.md)
-- Companion projects: [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) · [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) · [Legacy 5 GHz project](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)
-- Licensed under [GPL-3.0](LICENSE). Not affiliated with or endorsed by Sony.
+## 参考与致谢
+
+- [Shangjin-Xiao/zv1-minss-ftp-unlock-notes](https://github.com/Shangjin-Xiao/zv1-minss-ftp-unlock-notes)：Sony ZV-1 的 ISO AUTO 最小快门速度（Min. SS）解锁研究参考。
+
+## 相关文档与许可
+
+- [运行机制与旧版迁移](docs/technical.zh-CN.md) · [实机核对清单](docs/first-test.zh-CN.md) · [构建与测试](CONTRIBUTING.md)
+- 配套项目：[zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) · [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) · [旧版 5 GHz 项目](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)
+- 采用 [GPL-3.0](LICENSE) 许可证。

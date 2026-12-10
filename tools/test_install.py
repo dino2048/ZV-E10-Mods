@@ -84,11 +84,12 @@ class InstallTests(unittest.TestCase):
             mod.preload_lines(LUT+b" "+own+b"\n", False)
 
     def test_exposure_config_and_legacy_key_rejection(self):
-        for value in (b"exposure=0\n", b"exposure=1\n",
+        for value in (b"exposure=0\n", b"exposure=1\n", b"lcd_cal=1\n",
                       b"exposure=0\r\nwifi_5g=1\r\nwifi_b=2\r\nwifi_c=22\r\n"):
             self.assertEqual(mod.configure(value), value)
         for value in (b"exposure=2\n", b"exposure=1\nexposure=0\n",
-                      b"min_ss=1\n", b"exposure=\n", b"wifi_5g=2\n"):
+                      b"min_ss=1\n", b"exposure=\n", b"wifi_5g=2\n", b"lcd_cal=2\n",
+                      b"lcd_cal=0\nlcd_cal=1\n"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 mod.configure(value)
         self.assertEqual(mod.DEFAULT_CONFIG,

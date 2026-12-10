@@ -36,6 +36,7 @@ NATIVE_INIT = bytes.fromhex("2d e9 f0 4f 87 b0 00 af 99 46 00 23")
 NATIVE_BACKUP = bytes.fromhex("80 b5 84 b0 02 af 07 f1 08 03 4f f0 ff 32")
 B, C, MENU = 0x00A5000B, 0x00A5000C, 0x01071C54
 ENABLED = b"exposure=1\nwifi_5g=1\nwifi_b=13\nwifi_c=24\n"
+FIXTURE_VERSION = b"30110_05.2025031501\n"
 
 
 def load(u, base, data):
@@ -51,7 +52,7 @@ def load(u, base, data):
 
 
 class Replay:
-    def __init__(self, config=ENABLED, comm=b"im.elf\n", version=b"30110_05.2025031501\n",
+    def __init__(self, config=ENABLED, comm=b"im.elf\n", version=None,
                  late=False, old_wifi=False):
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.config = config
@@ -64,6 +65,7 @@ class Replay:
         self.clones = []
         self.fail_protect = None
         self.fail_cache = None
+        self.fail_mmap = False
         self.pause_count = 0
         self.symbols = {}
         for line in run(tool("nm"), ROOT / "build/libzvm_preload.so").splitlines():
@@ -84,7 +86,8 @@ class Replay:
         self.maps += (f"{CAUTION+0xF97000:08x}-{CAUTION+0x10EA000:08x} rw-p 00f8f000 "
                       "00:01 5 /usr/lib/CautionConfig.so\n").encode()
         self.paths = {"/proc/self/maps": self.maps, "/proc/self/comm": comm,
-                      "/version.txt": version, "/tmp/zvm_mod.log": b""}
+                      "/version.txt": FIXTURE_VERSION if version is None else version,
+                      "/tmp/zvm_mod.log": b""}
         if config is not None:
             self.paths["/setting/zvm/zvm.cfg"] = config
         u.mem_map(RETURN, 0x30000)
@@ -93,8 +96,10 @@ class Replay:
         u.hook_add(UC_HOOK_CODE, self.stock_backup, begin=BACKUP+0xDA8, end=BACKUP+0xDA8)
         # Supply the three JUMP_SLOT relocations and the wrapper's flag
         # pointer. The actual ARM PLT and C++ status translation execute.
-        self.put(OBJ+0x13D99B0, (BACKUP+BACKUP_READ)|1)
-        self.put(OBJ+0x13DEB28, SCRATCH+0x200)
+        backup_got, flags_got = ((0x13D99B0, 0x13DEB28) if b"05." in FIXTURE_VERSION else
+                                 (0x13D99F8, 0x13DEB70))
+        self.put(OBJ+backup_got, (BACKUP+BACKUP_READ)|1)
+        self.put(OBJ+flags_got, SCRATCH+0x200)
         self.put(VIEW+0xC1AF78, (OBJ+0x168320)|1)
         self.put(WLAN+0x8208, (BACKUP+BACKUP_READ)|1)
         self.put(BASE_VT+0xec, CAUTION+0xB8E803, SUBNODE,
@@ -141,6 +146,9 @@ class Replay:
             del self.fds[a]
             result = 0
         elif n == 192:
+            if self.fail_mmap:
+                u.reg_write(UC_ARM_REG_R0, 0xfffffff4)  # -ENOMEM
+                return
             result = a or 0x60000000
             # Linux mmap treats the nonzero address as a hint, never MAP_FIXED.
             while any(lo < result+b and result <= hi for lo,hi,_ in u.mem_regions()):
@@ -257,7 +265,139 @@ def prepare_exposure_tree(arm, late=False):
     return owner
 
 
+def prepare_my_menu_scan(arm, owner):
+    """Bind the stock candidate builder and the widget's initial selection."""
+    for table in (BASE_VT, AEL_VT):
+        for slot, offset in ((0x14, 0xB8E030), (0x20, 0xB8E0CA),
+                             (0x34, 0xB8E15E), (0x5c, 0xB8EA28)):
+            arm.put(table+slot, (CAUTION+offset)|1)
+    for got, offset in ((0x10338D4, 0xB8ED46), (0x1034424, 0xB8ED7E),
+                        (0x1038B20, 0xB8EE0E)):
+        arm.put(CAUTION+got, (CAUTION+offset)|1)
+
+    for i, (row, properties, entries) in enumerate((
+            (EV, 0xF3C580, 9), (ISO, 0xE08404, 13), (MINSS_NODE, 0xE0964C, 8),
+            (METER, 0xE19850, 9), (FACE, 0xDE881C, 8), (SPOT, 0xDE9710, 8),
+            (STEP, 0xE4063C, 7), (AEL, 0xDFD280, 7), (STD, 0xE4AADC, 8))):
+        address = arm.word(row+12)
+        if address < CAUTION:
+            address = SCRATCH+0x3400+8*i
+            arm.put(row+12, address)
+        arm.put(address, CAUTION+properties, entries-1)
+    # Four synthetic Flash candidates provide a valid pre-expansion saved row.
+    # The final page also carries a candidate so truncation at 11 is observable.
+    rows = [SCRATCH+0x3800+40*i for i in range(5)]
+    last = VIEW+TAB1_NODES[-1]
+    for i, row in enumerate(rows):
+        arm.put(row, BASE_VT, 0, 0, arm.word(EV+12), FLASH if i < 4 else last,
+                4, 0xffffffff, i+1 if i < 4 else 1, i+1 if i < 4 else 1, 1)
+    arm.put(SCRATCH+0x3900, *rows)
+    arm.put(FLASH+4, SCRATCH+0x3900, 4)
+    arm.put(last+4, SCRATCH+0x3910, 1)
+
+    root, model, proc = SCRATCH+0x3500, SCRATCH+0x3600, SCRATCH+0x3700
+    widget = SCRATCH+0x8000
+    arm.put(root, BASE_VT, root+40, 1, 0)
+    arm.put(root+40, owner)
+    arm.put(owner+12, 0, root, 2, 0xffffffff, 1, 1, 1)
+    arm.put(proc, proc+4)
+    arm.put(proc+4+0x34, (SCRATCH+0x1008)|1)  # Model reports no grayed-out rows.
+    arm.put(widget+0x7034, 0)  # PAS_MyMenuListTab Add Item mode.
+    arm.put(widget+0x7048, model)
+    for got in (0xC1D424, 0xC21F70):
+        arm.put(VIEW+got, VIEW+arm.word(VIEW+got))
+    for slot in (0x10, 0x14, 0x18, 0x2c, 0x30):
+        address = VIEW+0xBB0578+slot
+        arm.put(address, VIEW+arm.word(address))
+
+    heap = 0x78000000
+    arm.u.mem_map(heap, 0x10000)
+    saved_position = bytearray(b"\x00\x00")
+
+    def native_support(u, address, size, _):
+        nonlocal heap
+        a, b, c = (u.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        offset = address-VIEW
+        if offset in (0x186CA8, 0x186CAC):
+            u.reg_write(UC_ARM_REG_R0, heap)
+            heap += (a+7) & ~7
+        elif offset == 0x189454:
+            u.mem_write(a, bytes([b])*c)
+        elif offset == 0x1884B4:
+            u.mem_write(b, bytes(saved_position))
+            u.reg_write(UC_ARM_REG_R0, 0)
+        elif offset == 0x5BCF70:
+            # Registration-ID map construction is independent of the row vector.
+            arm.put(a, 0, 0)
+        elif offset == 0x1888F4:
+            raise AssertionError("native My Menu selection raised std::out_of_range")
+        arm.return_to_lr(u, address, size, None)
+
+    for offset in (0x186CA8, 0x186CAC, 0x189454, 0x1884B4, 0x1884C0, 0x1884C4,
+                   0x188140, 0x1888F4, 0x5BCF70, 0x18A010):
+        arm.u.hook_add(UC_HOOK_CODE, native_support, begin=VIEW+offset, end=VIEW+offset)
+    arm.call((VIEW+0x5BCD7C)|1, model)
+    arm.call((VIEW+0x5BD000)|1, model, root, proc)
+    return model, widget, saved_position
+
+
 class Prototype(unittest.TestCase):
+    def test_my_menu_add_item_restores_valid_position_or_falls_back(self):
+        for exposure, late, no_island in ((0, False, False), (1, False, False),
+                                          (1, True, False), (1, True, True)):
+            with self.subTest(exposure=exposure, late=late, no_island=no_island):
+                arm = Replay(config=f"exposure={exposure}\n".encode())
+                arm.call(arm.init)
+                arm.fail_mmap = no_island
+                owner = prepare_exposure_tree(arm, late=late)
+                if not late:
+                    self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 2), 1)
+                model, widget, saved = prepare_my_menu_scan(arm, owner)
+                self.assertEqual(arm.word(owner+8), 11+exposure)
+                begin, end = arm.word(model+12), arm.word(model+16)
+                groups = []
+                for group in range(begin, end, 12):
+                    first, last = arm.word(group), arm.word(group+4)
+                    groups.append(list(struct.iter_unpack("<3I", arm.u.mem_read(first, last-first))))
+                if exposure:
+                    self.assertEqual(groups, [
+                        [(1, 6, i) for i in range(1, 7)], [(1, 7, i) for i in range(1, 4)],
+                        [(1, 8, i) for i in range(1, 5)], [(1, 12, 1)],
+                    ])
+                    selections = [(1, 3, (1, 7, 1)), (0, 5, (1, 6, 6)),
+                                  (1, 2, (1, 7, 3)), (3, 0, (1, 12, 1)),
+                                  (4, 0, (1, 6, 1)), (255, 255, (1, 6, 1))]
+                else:
+                    self.assertEqual(groups, [
+                        [(1, 6, i) for i in range(1, 6)],
+                        [(1, 7, i) for i in range(1, 5)], [(1, 11, 1)],
+                    ])
+                    selections = [(1, 3, (1, 7, 4))]
+                for group, row, expected in selections:
+                    saved[:] = bytes((group, row))
+                    arm.u.mem_write(widget+0x7044, b"\x01")  # Restore saved highlight.
+                    # Run the actual entry and checked vector lookup, up to rendering.
+                    output = arm.call((VIEW+0x8A91D8)|1, widget, stop=VIEW+0x8A90CA)
+                    self.assertEqual(struct.unpack("<3I", arm.u.mem_read(output, 12)),
+                                     (1, 6, 1) if no_island else expected)
+                if exposure:
+                    log = arm.paths["/tmp/zvm_mod.log"]
+                    self.assertIn(b"my_menu restore uses first-item fallback" if no_island else
+                                  b"my_menu restore bounds checked", log)
+
+    def test_tab1_requires_stock_my_menu_restore_call(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        site = VIEW+0x5BCBF8
+        arm.put(site, 0)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 2), 1)
+        self.assertEqual((arm.word(owner+4), arm.word(owner+8)), (TAB1, 11))
+        self.assertEqual(arm.word(site), 0)
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        self.assertEqual(arm.word(MINSS_NODE+16), 0)
+        self.assertIn(b"my_menu_restore", arm.paths["/tmp/zvm_mod.log"])
+
     def test_scope_configuration_and_deferred_module(self):
         for kwargs in ({"comm":b"other\n"}, {"version":b"30110_07.2027010101\n"},
                        {"config":None}, {"config":b"exposure=0\nwifi_5g=0\n"},
@@ -344,7 +484,7 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.word(BASE_VT+0xf0),SUBNODE)
         self.assertIn(b"lookup slot gate failed",arm.paths["/tmp/zvm_mod.log"])
 
-    def test_real_native_init_exposure_matching_and_idempotence(self):
+    def test_real_native_init_keeps_unmatched_page_stock(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         self.assertNotEqual(arm.u.mem_read(CAUTION+INIT,4),NATIVE_INIT[:4])
@@ -367,35 +507,14 @@ class Prototype(unittest.TestCase):
         init = (CAUTION+INIT)|1
         self.assertEqual(arm.call(init,parent,children,3,3),1)
         current = arm.word(parent+4)
-        self.assertEqual(arm.word(parent+8),4)
-        self.assertEqual(struct.unpack("<4I",arm.u.mem_read(current,16)),(ev,iso,minss,misc))
+        self.assertEqual(arm.word(parent+8),3)
+        self.assertEqual(struct.unpack("<3I", arm.u.mem_read(current,12)), (ev, iso, misc))
         self.assertEqual(struct.unpack("<6I",arm.u.mem_read(minss+0x10,24)),
-                         (parent,0,0xffffffff,3,3,1))
+                         (0,0,0,0,0,0))
         self.assertEqual(arm.call(init,parent,children,3,3),1)
         self.assertEqual(arm.word(parent+4),current)
-        self.assertEqual(arm.word(parent+8),4)
-        # Native non-exposure nodes retain their original children.
-        other = SCRATCH+0x600
-        arm.put(other,vt,children+0x40,2,0,0,0,0,0,0,0)
-        first, second = SCRATCH+0xA00, SCRATCH+0xA40
-        arm.put(first,vt,0,0,0x100,0,0,0,0,0,0)
-        arm.put(second,vt,0,0,0x500,0,0,0,0,0,0)
-        arm.put(children+0x40,first,second)
-        arm.call(init,other,children+0x40,2,3)
-        self.assertEqual(arm.word(other+4),children+0x40)
-        self.assertEqual(arm.word(other+8),2)
-        full = SCRATCH+0x700
-        arm.put(full,vt,children+0x80,7,0,0,0,0,0,0,0)
-        copies = [SCRATCH+0xB00+i*40 for i in range(7)]
-        for i, address in enumerate(copies):
-            arm.put(address,vt,0,0,(0x100,0x200,0x500,0x600,0x700,0x800,0x900)[i],0,0,0,0,0,0)
-        arm.put(children+0x80,*copies)
-        arm.call(init,full,children+0x80,7,3)
-        self.assertEqual(arm.word(full+8),7)
-        log = arm.paths["/tmp/zvm_mod.log"]
-        self.assertIn(b"rows=07 applied=0 init skip=count",log)
-        self.assertIn(b"skip=has_ev=0",log)
-        self.assertEqual(log.count(b"init entered"),1)
+        self.assertEqual(arm.word(parent+8),3)
+
 
     def check_assembled_pages(self, arm, owner, depth=2):
         tab1 = arm.symbols["tab1_pages"]
@@ -447,6 +566,73 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.word(owner+8), 12)
         self.assertEqual(arm.paths["/tmp/zvm_mod.log"].count(b"tab1 expanded"), 1)
 
+    def test_tab1_retries_on_page6_lookup_after_invalid_early_depth(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm)
+        expand, = (address for name, address in arm.symbols.items()
+                   if name.split(".", 1)[0] == "expand_tab1")
+        restore_call = VIEW + 0x5BCBF8
+        original_restore = arm.word(restore_call)
+        depth = []
+
+        def defer_page_depth(_u, _address, _size, _user):
+            depth.append(arm.word(PAGE6+20))
+            arm.put(PAGE6+20, 0xffffffff)
+
+        hook = arm.u.hook_add(UC_HOOK_CODE, defer_page_depth, begin=expand, end=expand)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+        arm.u.hook_del(hook)
+        self.assertEqual(depth, [2])
+        self.assertEqual((arm.word(owner+4), arm.word(owner+8)), (TAB1, 11))
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        self.assertEqual(arm.word(restore_call), original_restore)
+
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        lookup = arm.symbols["children_hook"]
+        self.assertEqual(arm.call(lookup, PAGE6, out, count), 1)
+        self.assertEqual((arm.word(out), arm.word(count)), (P6ROWS, 5))
+        self.assertEqual(arm.word(restore_call), original_restore)
+
+        arm.put(PAGE6+20, depth[0])
+        self.assertEqual(arm.call(lookup, PAGE6, out, count), 1)
+        self.assertEqual(arm.word(count), 6)
+        self.assertEqual(arm.word(owner+8), 12)
+        self.assertNotEqual(arm.word(restore_call), original_restore)
+        self.check_assembled_pages(arm, owner)
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"value=0xffffffff owner_depth=0x00000001 init waiting", log)
+        self.assertIn(b"value=0xffffffff owner_depth=0x00000001 lookup waiting", log)
+        self.assertNotIn(b"stock exposure retained", log)
+        self.assertIn(b"tab1 expanded to 12 pages lookup", log)
+
+    def test_tab1_installs_inline_my_menu_patch_when_island_unavailable(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        site = VIEW+0x5BCBF8
+        arm.fail_mmap = True
+
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual(arm.word(count), 12)
+        self.assertEqual(arm.word(site), 0x80f92100)
+
+    def test_tab1_patch_protection_error_logs_step_and_keeps_stock_pages(self):
+        arm = Replay(config=b"exposure=1\n")
+        arm.call(arm.init)
+        owner = prepare_exposure_tree(arm, late=True)
+        site = VIEW+0x5BCBF8
+        arm.fail_protect = (site & ~4095, 7)
+        out, count = SCRATCH+0x3800, SCRATCH+0x3808
+
+        self.assertEqual(arm.call(arm.symbols["children_hook"], owner, out, count), 1)
+        self.assertEqual((arm.word(out), arm.word(count)), (TAB1, 11))
+        self.assertEqual(arm.word(site), 0xf8e2f679)
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        log = arm.paths["/tmp/zvm_mod.log"]
+        self.assertIn(b"patch: my_menu mprotect RWX site=0x535bcbf8 rc=0xffffffff", log)
+
     def test_tab1_stock_init_failure_leaves_pages_unexpanded(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
@@ -461,7 +647,7 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.word(STEP+16), PAGE6)
         self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
 
-    def test_tab1_extension_init_failure_keeps_early_minss_fallback(self):
+    def test_tab1_extension_init_failure_restores_stock_page(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         owner = prepare_exposure_tree(arm)
@@ -470,27 +656,24 @@ class Prototype(unittest.TestCase):
         before = arm.u.mem_read(spot_option, 40)
         self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
         self.assertEqual((arm.word(owner+4), arm.word(owner+8)), (TAB1, 11))
-        self.assertEqual(arm.word(PAGE6+8), 6)
-        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(PAGE6+4), 24)),
-                         (EV, ISO, MINSS_NODE, METER, FACE, STEP))
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        self.assertEqual(struct.unpack("<5I", arm.u.mem_read(P6ROWS, 20)),
+                         (EV, ISO, METER, FACE, STEP))
         self.assertEqual(arm.word(STEP+16), PAGE6)
         self.assertEqual(arm.u.mem_read(spot_option, 40), before)
         log = arm.paths["/tmp/zvm_mod.log"]
         self.assertIn(b"page 7/12 init failed; tab1 restored", log)
         self.assertNotIn(b"tab1 expanded", log)
+        self.assertEqual(arm.word(VIEW+0x5BCBF8), 0xf8e2f679)
 
-    def test_tab1_twelve_page_late_after_minss_fallback(self):
+    def test_tab1_twelve_page_late_after_stock_page_lookup(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         owner = prepare_exposure_tree(arm, late=True)
         out, count = SCRATCH+0x3800, SCRATCH+0x3808
         hook = arm.symbols["children_hook"]
-        # Late lookup on the stock 6/11 page first uses the verified Min SS
-        # fallback; Tab 1 expansion must then still rebuild both pages.
         self.assertEqual(arm.call(hook, PAGE6, out, count), 1)
-        self.assertEqual(arm.word(count), 6)
-        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(out), 24)),
-                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
+        self.assertEqual((arm.word(out), arm.word(count)), (P6ROWS, 5))
         self.assertEqual(arm.call(hook, owner, out, count), 1)
         self.assertEqual(arm.word(count), 12)
         self.assertEqual(arm.word(out), arm.symbols["tab1_pages"])
@@ -500,7 +683,7 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.u.mem_read(arm.symbols["tab1_pages"], 48), pages)
         self.assertEqual(arm.paths["/tmp/zvm_mod.log"].count(b"tab1 expanded"), 1)
 
-    def test_tab1_gate_failure_falls_back_to_minss_only(self):
+    def test_tab1_gate_failure_keeps_stock_page(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         owner = prepare_exposure_tree(arm)
@@ -508,12 +691,11 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
         self.assertEqual(arm.word(owner+4), TAB1)
         self.assertEqual(arm.word(owner+8), 11)
-        self.assertEqual(arm.word(PAGE6+8), 6)
-        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(arm.word(PAGE6+4), 24)),
-                         (EV, ISO, MINSS_NODE, METER, FACE, STEP))
+        self.assertEqual((arm.word(PAGE6+4), arm.word(PAGE6+8)), (P6ROWS, 5))
+        self.assertEqual(struct.unpack("<5I", arm.u.mem_read(P6ROWS, 20)),
+                         (EV, ISO, METER, FACE, STEP))
         log = arm.paths["/tmp/zvm_mod.log"]
-        self.assertIn(b"tab1 gate failed; fallback=minss_only", log)
-        self.assertIn(b"applied=1 init inserted", log)
+        self.assertIn(b"tab1 gate failed; stock exposure retained", log)
         self.assertNotIn(b"tab1 expanded", log)
 
     def test_tab1_late_not_ready_page_leaves_no_half_state(self):
@@ -535,7 +717,7 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.word(SPOT+16), 0)
         log = arm.paths["/tmp/zvm_mod.log"]
         self.assertIn(b"gate page6 depth", log)
-        self.assertNotIn(b"tab1 gate failed; fallback=minss_only", log)
+        self.assertNotIn(b"tab1 gate failed; stock exposure retained", log)
         self.assertNotIn(b"tab1 expanded", log)
 
     def test_tab1_late_page7_init_failure_rolls_back_page6(self):
@@ -620,40 +802,17 @@ class Prototype(unittest.TestCase):
             with self.subTest(address=hex(address)):
                 self.assertEqual(struct.unpack("<3I", arm.u.mem_read(address+28, 12)), state)
 
-    def test_tab1_late_rollback_preserves_minss_fallback(self):
-        arm = Replay(config=b"exposure=1\n")
-        arm.call(arm.init)
-        owner = prepare_exposure_tree(arm, late=True)
-        out, count = SCRATCH+0x3800, SCRATCH+0x3808
-        hook = arm.symbols["children_hook"]
-        self.assertEqual(arm.call(hook, PAGE6, out, count), 1)
-        fallback = arm.word(out)
-        self.assertEqual(arm.word(count), 6)
-        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(fallback, 24)),
-                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
-        arm.put(CAUTION+0xFB2C28+0xf8, (SCRATCH+0x1008)|1)  # AEL init returns 0
-        self.assertEqual(arm.call(hook, owner, out, count), 1)
-        self.assertEqual(arm.word(count), 11)
-        self.assertEqual(arm.word(PAGE6+4), fallback)
-        self.assertEqual(arm.word(PAGE6+8), 6)
-        self.assertEqual(struct.unpack("<6I", arm.u.mem_read(fallback, 24)),
-                         (EV, ISO, METER, FACE, STEP, MINSS_NODE))
-        self.assertEqual((arm.word(MINSS_NODE+16), arm.word(MINSS_NODE+28),
-                          arm.word(MINSS_NODE+32)), (PAGE6, 6, 6))
-        self.assertEqual(arm.word(STEP+16), PAGE6)
-        self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
 
     def test_tab1_gate_never_writes_the_stock_page(self):
         arm = Replay(config=b"exposure=1\n")
         arm.call(arm.init)
         owner = prepare_exposure_tree(arm, late=True)
         arm.put(PAGE6+8, 4)         # unpublished count; five rows behind it
-        arm.put(SPOT+12, 0)         # spot properties gate fails
         out, count = SCRATCH+0x3800, SCRATCH+0x3808
         arm.call(arm.symbols["children_hook"], owner, out, count)
         self.assertEqual(arm.word(count), 11)
         self.assertEqual(arm.word(PAGE6+8), 4)
-        self.assertIn(b"gate spot properties", arm.paths["/tmp/zvm_mod.log"])
+        self.assertIn(b"gate page6 rows", arm.paths["/tmp/zvm_mod.log"])
         self.assertNotIn(b"tab1 expanded", arm.paths["/tmp/zvm_mod.log"])
 
     def test_tab1_requires_ready_ael_and_standard_options(self):
@@ -706,63 +865,6 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.word(owner+8), 11)
         self.assertIn(b"gate spot vtable", arm.paths["/tmp/zvm_mod.log"])
 
-    def test_native_root_init_before_preload_then_stock_count_lookup(self):
-        arm = Replay(config=b"exposure=1\n")
-        parent, children = VIEW+0xDBB600, VIEW+0xC2F11C
-        face, ael = CAUTION+0x10EA328, CAUTION+0x10EB110
-        members = (EV, ISO, METER, face, ael)
-        leaf, options, stub = SCRATCH+0x300, SCRATCH+0x400, SCRATCH+0x1000
-        arm.u.mem_write(stub, bytes.fromhex("01 20 70 47 00 20 70 47"))
-        for table in (BASE_VT, MINSS_VT):
-            for off in (0x28,0x8c,0xac,0x94,0xe8):
-                enabled = off in (0x28,0x8c,0xe8) or (off == 0xac and table == MINSS_VT)
-                arm.put(table+off,stub+(1 if enabled else 5))
-            arm.put(table+0xf0,SUBNODE)
-        for i, child in enumerate(members):
-            arm.put(child,BASE_VT,0,0,0x100+i*0x10,0,0,0,0,0,0)
-        arm.put(leaf,BASE_VT,0,0,0x200,0,0,0,0,0,0)
-        arm.put(options,leaf)
-        arm.put(MINSS_NODE,MINSS_VT,options,1,MINSS_PROPS,0,0,0,0,0,0)
-        arm.put(parent,BASE_VT,children,5,0,0,0,0,0,0,0)
-        arm.put(children,*members)
-
-        # Exercise Sony's initSettingNode -> vtable +0xf8 before preload.
-        self.assertEqual(arm.call(CAUTION+0xB8DFFB,parent,0,0),1)
-        self.assertEqual(arm.word(parent+8),5)
-        arm.call(arm.init)
-        self.assertNotEqual(arm.word(BASE_VT+0xf0),SUBNODE)
-        original_siblings = [arm.u.mem_read(node+0x10,24) for node in members]
-
-        # Simulate constructors published incompletely at the first lookup.
-        arm.put(MINSS_NODE,0)
-        count_all = CAUTION+0xB8E031
-        self.assertEqual(arm.call(count_all,parent,SCRATCH),1)
-        self.assertEqual(arm.word(SCRATCH),5)
-        arm.put(MINSS_NODE,MINSS_VT)
-        arm.put(MINSS_NODE+12,0)
-        for _ in range(2):
-            self.assertEqual(arm.call(count_all,parent,SCRATCH),1)
-            self.assertEqual(arm.word(SCRATCH),5)
-        arm.put(MINSS_NODE+12,MINSS_PROPS)
-        for _ in range(2):
-            self.assertEqual(arm.call(count_all,parent,SCRATCH),1)
-            self.assertEqual(arm.word(SCRATCH),6)
-        current = arm.word(parent+4)
-        self.assertEqual(struct.unpack("<6I",arm.u.mem_read(current,24)),members+(MINSS_NODE,))
-        self.assertEqual([arm.u.mem_read(node+0x10,24) for node in members], original_siblings)
-        self.assertEqual(arm.word(leaf+0x10),MINSS_NODE)
-        self.assertEqual(struct.unpack("<4I",arm.u.mem_read(MINSS_NODE+0x18,16)),
-                         (0xffffffff,6,6,1))
-        log = arm.paths["/tmp/zvm_mod.log"]
-        # init_late_minss invokes minss's BASE_VT init slot once; insertion itself is via lookup.
-        self.assertEqual(log.count(b"init entered"),1)
-        self.assertNotIn(b"applied=1 init inserted",log)
-        self.assertEqual(log.count(b"lookup entered"),1)
-        self.assertEqual(log.count(b"lookup matched=exposure_order"),1)
-        self.assertEqual(log.count(b"skip=minss_vtable"),1)
-        self.assertEqual(log.count(b"skip=minss_properties"),1)
-        self.assertEqual(log.count(b"applied=1 lookup inserted"),1)
-        self.assertIn(b"view_base=53000000",log)
 
 
 if __name__ == "__main__":
@@ -770,6 +872,9 @@ if __name__ == "__main__":
     parser.add_argument("--minss-fixtures", type=Path, required=True)
     parser.add_argument("--view-fixtures", type=Path, required=True)
     parser.add_argument("--wlan-fixtures", type=Path, default=ROOT/"build/fixtures")
+    parser.add_argument("--firmware", default="2.02", choices=("2.02", "2.03"))
     args = parser.parse_args()
     MINSS, VIEWS, FIXTURES = args.minss_fixtures,args.view_fixtures,args.wlan_fixtures
+    if args.firmware == "2.03":
+        FIXTURE_VERSION = b"30110_06.2026060501\n"
     unittest.main(argv=[sys.argv[0]], testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2))

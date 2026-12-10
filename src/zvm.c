@@ -6,6 +6,7 @@
 #define RWX 7
 #define MAP_PRIVATE_ANON 0x22
 #define CACHEFLUSH 0xf0002
+#define MY_MENU_RESTORE_CALL 0x5bcbf8u
 
 typedef i32 (*ReadFn)(u32, void *);
 typedef i32 (*InitFn)(struct Node *, struct Node **, i32, i32);
@@ -24,11 +25,6 @@ static u32 view_base;
 static struct Modules read_maps(void);
 static i32 children_hook(struct Node *parent, struct Node ***children, i32 *count);
 
-/* Sony's stock exposure definitions have up to seven rows. */
-#define MAX_ROWS 7
-#define MAX_PAGES 24
-static struct { struct Node *parent; struct Node *children[MAX_ROWS]; } exposure[MAX_PAGES];
-
 /* Tab 1 is expanded to twelve pages with a new anonymous page table.  The
    static page table is never extended in place: viewUnified2+0xc2ada4 is the
    first slot of the adjacent SetupUSBConnection array. */
@@ -37,6 +33,7 @@ static struct Node *page2_children[3];
 static struct Node *exposure6[6];
 static struct Node page2;
 static u32 tab1_done, tab1_failed;
+static struct Node *tab1_waiting_for_depth;
 
 struct ExposureRows {
     struct Node *ev, *iso, *meter, *face, *step;
@@ -133,18 +130,6 @@ static char *put_hex(char *p, u32 value)
     return p;
 }
 
-static char *put_dec2(char *p, u32 value)
-{
-    char tens = '0';
-    while (value >= 10) {
-        value -= 10;
-        tens++;
-    }
-    *p++ = tens;
-    *p++ = '0' + (char)value;
-    return p;
-}
-
 static void log_line(const char *message)
 {
     /* ARM Linux O_NOFOLLOW is 0100000. Open nonblocking, including on a FIFO. */
@@ -156,10 +141,7 @@ static void log_line(const char *message)
 }
 
 enum MenuEvent {
-    INIT_ENTERED, LOOKUP_ENTERED, INIT_EXPOSURE, LOOKUP_EXPOSURE,
-    NO_EV, BAD_COUNT, BAD_GETTER, BAD_LIST,
-    MINSS_VPTR, MINSS_PROPS, ISO_PROPS, EV_PROPS, MINSS_OPTIONS,
-    LATE_ORDER, LATE_OWNER, LATE_INIT, EARLY_APPLIED, LATE_APPLIED, NO_SPACE,
+    INIT_ENTERED, LOOKUP_ENTERED,
     TAB1_OWNER, TAB1_EXPANDED, GATE_INIT_TREE,
     GATE_TAB1_PAGE, GATE_MINSS, GATE_SPOT, GATE_AEL, GATE_STD,
     PAGE6_EARLY, PAGE6_LATE, PAGE7_EARLY, PAGE7_LATE, TAB1_ROLLBACK
@@ -185,32 +167,6 @@ static void log_gate(enum MenuEvent event, const char *name,
         p = put_text(p, " node=");
         p = put_hex(p, (u32)node);
     }
-    p = put_text(p, "\n");
-    *p = 0;
-    log_line(message);
-}
-
-static void log_exposure(enum MenuEvent event, const struct Node *parent,
-                         const char *reason, int late)
-{
-    if (!first_menu_event(event))
-        return;
-    char message[144], *p = message;
-    p = put_text(p, "exposure: parent=");
-    p = put_hex(p, (u32)parent);
-    p = put_text(p, " children=");
-    p = put_hex(p, (u32)parent->children);
-    p = put_text(p, " rows=");
-    p = put_dec2(p, (u32)parent->count);
-    p = put_text(p, " applied=");
-    *p++ = (char)('0' + (event == EARLY_APPLIED || event == LATE_APPLIED));
-    *p++ = ' ';
-    p = put_text(p, late ? "lookup " : "init ");
-    p = put_text(p, reason);
-    p = put_text(p, " view_base=");
-    if (!view_base)
-        view_base = read_maps().view_base;
-    p = put_hex(p, view_base);
     p = put_text(p, "\n");
     *p = 0;
     log_line(message);
@@ -270,6 +226,8 @@ static int parse_config(const char *input, u32 size, struct Config *out)
                 bit = 4; parsed.wifi_b = v;
             } else if (key == 6 && equal(input, "wifi_c", 6) && v && v <= 26) {
                 bit = 8; parsed.wifi_c = v;
+            } else if (key == 7 && equal(input, "lcd_cal", 7) && v < 2) {
+                bit = 16; /* Accept the legacy setting on upgrade. */
             } else {
                 return 0;
             }
@@ -334,7 +292,7 @@ static void map_line(char *line, u32 size, struct Modules *out)
 
 static struct Modules read_maps(void)
 {
-    struct Modules found = {{0,0},{0,0},{0,0},0};
+    struct Modules found = {0};
     char buf[512], line[320];
     long fd = CALL(5, "/proc/self/maps", 0, 0);
     if (fd < 0)
@@ -444,6 +402,123 @@ static int enable_hook(struct Hook h)
     return 1;
 }
 
+static void log_patch_error(const char *step, u32 site, i32 result, u32 observed)
+{
+    char message[144], *p = message;
+    p = put_text(p, "patch: ");
+    p = put_text(p, step);
+    p = put_text(p, " site=0x");
+    p = put_hex(p, site);
+    p = put_text(p, " rc=0x");
+    p = put_hex(p, (u32)result);
+    p = put_text(p, " observed=0x");
+    p = put_hex(p, observed);
+    p = put_text(p, "\n");
+    *p = 0;
+    log_line(message);
+}
+
+static void restore_my_menu_position(void *settings, i32 mode, u8 *group, u8 *row)
+{
+    typedef void (*ReadPosition)(void *, i32, u8 *, u8 *);
+    typedef i32 (*GroupCount)(void *);
+    typedef i32 (*RowCount)(void *, i32);
+    ((ReadPosition)(view_base+0x435dc1u))(settings, mode, group, row);
+
+    /* The caller passes options+0x18 and consumes signed group/row bytes. */
+    void *options = (u8 *)settings-0x18;
+    i32 groups = ((GroupCount)(view_base+0x5bcc59u))(options);
+    if (*group >= 128 || *group >= groups) {
+        *group = *row = 0;
+        return;
+    }
+    i32 rows = ((RowCount)(view_base+0x5bcc67u))(options, *group);
+    if (*row >= 128 || *row >= rows)
+        *row = 0;
+}
+
+static u32 stage_my_menu_island(u32 site, u32 *branch)
+{
+    u32 island = allocate_near(site, branch);
+    if (!island)
+        return 0;
+    u32 *code = (u32 *)island;
+    code[0] = 0xf000f8df; /* ldr.w pc,[pc], preserving LR from the new BL. */
+    code[1] = (u32)&restore_my_menu_position;
+    if (CALL(CACHEFLUSH, island, island+8, 0) || CALL(125, island, PAGE_SIZE, RX)) {
+        CALL(91, island, PAGE_SIZE, 0);
+        return 0;
+    }
+    *branch |= 0x40000000u; /* Convert the Thumb B.W encoding to BL. */
+    return island;
+}
+
+static int patch_my_menu_restore(void)
+{
+    const u32 address = view_base+MY_MENU_RESTORE_CALL;
+    const u32 page = address & ~(PAGE_SIZE-1);
+    volatile u32 *site = (volatile u32 *)address;
+    const u32 stock = 0xf8e2f679u;
+    /* movs r1,#0; strh r1,[r7,#6] zeros the two adjacent index bytes. */
+    const u32 first_item = 0x80f92100u;
+    const u8 before[] = {0xbb,0x71,0x00,0xf1,0x18,0x00,0xbb,0x1d};
+    const u8 after[] = {0x20,0x46,0x97,0xf9,0x07,0x10};
+    i32 rc = CALL(219, page, PAGE_SIZE, &(u8){0});
+    if (rc) {
+        log_patch_error("my_menu mincore", address, rc, 0);
+        return 0;
+    }
+    u32 actual = *site;
+    if ((actual != stock && actual != first_item) ||
+        !equal((const u8 *)address-8, before, sizeof(before)) ||
+        !equal((const u8 *)address+4, after, sizeof(after))) {
+        log_patch_error("my_menu signature", address, -2, actual);
+        return 0;
+    }
+    if (actual == first_item)
+        return 1;
+
+    u32 instruction = first_item, branch;
+    u32 island = stage_my_menu_island(address, &branch);
+    if (island)
+        instruction = branch;
+
+    rc = CALL(125, page, PAGE_SIZE, RWX);
+    if (rc) {
+        log_patch_error("my_menu mprotect RWX", address, rc, actual);
+        if (island)
+            CALL(91, island, PAGE_SIZE, 0);
+        return 0;
+    }
+    actual = stock;
+    if (!__atomic_compare_exchange_n(site, &actual, instruction, 0,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        log_patch_error("my_menu changed before publish", address, -2, actual);
+        CALL(125, page, PAGE_SIZE, RX);
+        if (island)
+            CALL(91, island, PAGE_SIZE, 0);
+        return 0;
+    }
+    rc = CALL(CACHEFLUSH, address, address+4, 0);
+    const char *step = "my_menu cacheflush";
+    if (!rc) {
+        step = "my_menu mprotect RX";
+        rc = CALL(125, page, PAGE_SIZE, RX);
+    }
+    if (rc) {
+        actual = instruction;
+        __atomic_compare_exchange_n(site, &actual, stock, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        CALL(CACHEFLUSH, address, address+4, 0);
+        CALL(125, page, PAGE_SIZE, RX);
+        /* The branch may already have been executed on another core. */
+        log_patch_error(step, address, rc, instruction);
+        return 0;
+    }
+    log_line(island ? "exposure: my_menu restore bounds checked\n" :
+                      "exposure: my_menu restore uses first-item fallback\n");
+    return 1;
+}
+
 static int wifi_gate(const u8 *p)
 {
     static const u8 before[] = {0xdf,0xe8,0x03,0xf0,0x0c,0x07,0x25,0x25,0x11,0x25,0x25,0x25,0x16,0x25,0x1b,0x25};
@@ -514,44 +589,21 @@ static int gate_node(const struct Node *node, u32 vtable, u32 properties,
     return 1;
 }
 
-static i32 exposure_page_count(const struct Node *page)
-{
-    i32 count = page->count;
-    /* The page manager may publish the verified five-row children array
-       before the node's own count field.  Never write that guess back. */
-    if (count < 5 && view_base && page->children &&
-        (u32)page->children == view_base+EXPOSURE_CHILDREN)
-        count = 5;
-    return count;
-}
-
 static int find_exposure_rows(const struct Node *page, struct ExposureRows *rows)
 {
-    if (!page || !page->children)
-        return 0;
-    i32 count = exposure_page_count(page);
-    if (count != 5 && count != 6)
+    if (!page || !page->children || page->count != 5)
         return 0;
     static const u32 offsets[] = {
         EXPOSURE_NODE, ISO_NODE, METERING_NODE, FACE_NODE, CUSTOM_STEP_NODE
     };
     struct Node **stock_rows[] = {&rows->ev, &rows->iso, &rows->meter, &rows->face, &rows->step};
-    const struct Node *minss = (void *)(caution_base+MINSS_NODE);
-    i32 stock_index = 0, have_minss = 0;
-    for (i32 i = 0; i < count; i++) {
+    for (unsigned i = 0; i < sizeof(offsets)/sizeof(offsets[0]); i++) {
         struct Node *child = page->children[i];
-        if (!child)
+        if (!child || !same_node(child, (void *)(caution_base+offsets[i])))
             return 0;
-        if (count == 6 && !have_minss && (i == 2 || i == 5) && same_node(child, minss)) {
-            have_minss = 1;
-            continue;
-        }
-        if (stock_index == 5 ||
-            !same_node(child, (void *)(caution_base+offsets[stock_index])))
-            return 0;
-        *stock_rows[stock_index++] = child;
+        *stock_rows[i] = child;
     }
-    return stock_index == 5;
+    return 1;
 }
 
 /* Reuse the original 6/11 page's vtable, properties and title for the new
@@ -621,44 +673,6 @@ static int init_exposure_child(struct Node *page, struct Node *child,
     return native_init(child, (struct Node **)0, 0, page->depth+1);
 }
 
-/* Both stock init and lookup supply a fully initialized page here. */
-static int init_fallback_minss(struct Node *page, struct Node *minss, i32 index)
-{
-    i32 order = 0, before = 0;
-    if (page->depth < 1 || page->depth >= 64)
-        return 0;
-    for (i32 i = 0; i < page->count; i++) {
-        const struct Node *child = page->children[i];
-        if (child->parent != page || child->serial != i+1)
-            return 0;
-        if (child->order > 0 && child->order != ++order)
-            return 0;
-        if (i < index)
-            before = order;
-    }
-    save_init_node(page);
-    for (i32 i = 0; i < page->count; i++)
-        save_init_node(page->children[i]);
-    if (!save_init_tree(minss, 0)) {
-        finish_menu_init(0);
-        return -1;
-    }
-    i32 selected = page->sort;
-    int ready = init_exposure_child(page, minss, index+1, before+1);
-    finish_menu_init(!ready);
-    if (!ready)
-        return -1;
-    if (selected > 0 && selected <= page->count)
-        page->sort = selected + (selected > index);
-    for (i32 i = index; i < page->count; i++) {
-        struct Node *child = page->children[i];
-        child->serial++;
-        if (child->order > 0)
-            child->order++;
-    }
-    return 1;
-}
-
 static int tab1_owner(const struct Node *owner)
 {
     if (!view_base || !owner || owner->count != TAB1_PAGE_COUNT || !owner->children)
@@ -681,7 +695,29 @@ static void refresh_view(void)
 static void tab1_fail(void)
 {
     tab1_failed = 1;
-    log_line("exposure: tab1 gate failed; fallback=minss_only\n");
+    log_line("exposure: tab1 gate failed; stock exposure retained\n");
+}
+
+static void log_page6_depth(const struct Node *owner, const struct Node *page6,
+                            i32 depth, int late)
+{
+    static u32 logged;
+    static i32 last_depth[2];
+    u32 bit = 1u << late;
+    if ((logged & bit) && last_depth[late] == depth)
+        return;
+    logged |= bit;
+    last_depth[late] = depth;
+    char message[128], *p = message;
+    p = put_text(p, "exposure: gate page6 depth node=");
+    p = put_hex(p, (u32)page6);
+    p = put_text(p, " value=0x");
+    p = put_hex(p, (u32)depth);
+    p = put_text(p, " owner_depth=0x");
+    p = put_hex(p, (u32)owner->depth);
+    p = put_text(p, late ? " lookup waiting\n" : " init waiting\n");
+    *p = 0;
+    log_line(message);
 }
 
 static int expand_tab1(struct Node *owner, int late)
@@ -701,20 +737,22 @@ static int expand_tab1(struct Node *owner, int late)
         log_line(message);
     }
     struct Node *page6 = owner->children[5];
-    struct ExposureRows rows;
-    if (!build_page7(page6, &rows)) {
-        tab1_fail();
-        return 0;
-    }
     if (owner->depth < 0 || owner->depth >= 63) {
         log_gate(GATE_TAB1_PAGE, "owner", "depth", owner);
         tab1_fail();
         return 0;
     }
-    if (page6->depth < 1 || page6->depth >= 64) {
-        log_gate(GATE_TAB1_PAGE, "page6", "depth", page6);
-        if (!late || page6->depth != 0)
-            tab1_fail();
+    i32 depth = page6->depth;
+    if (depth < 1 || depth >= 64) {
+        /* The native tree can publish an unusable depth before lookup. */
+        tab1_waiting_for_depth = owner;
+        log_page6_depth(owner, page6, depth, late);
+        return 0;
+    }
+    tab1_waiting_for_depth = 0;
+    struct ExposureRows rows;
+    if (!build_page7(page6, &rows)) {
+        tab1_fail();
         return 0;
     }
 
@@ -723,13 +761,6 @@ static int expand_tab1(struct Node *owner, int late)
     struct Node *minss = (void *)(caution_base+MINSS_NODE);
     struct Node *spot = (void *)(caution_base+SPOT_NODE);
     struct Node *step = rows.step;
-    int have_minss = page6->count == 6 &&
-        (page6->children[2] == minss || page6->children[5] == minss);
-    if (!have_minss && page6->count != 5) {
-        log_gate(GATE_INIT_TREE, "tab1", "subtree", page6);
-        tab1_fail();
-        return 0;
-    }
     for (i32 i = 0; i < page6->count; i++) {
         if (page6->children[i]->parent != page6 || page6->children[i]->serial != i+1) {
             log_gate(GATE_INIT_TREE, "tab1", "row_links", page6);
@@ -747,12 +778,13 @@ static int expand_tab1(struct Node *owner, int late)
     }
     /* Native selection helpers can also update a row's parent and peers. */
     save_init_node(owner);
+    save_init_node(&page2);
     for (i32 i = 0; i < TAB1_PAGE_COUNT; i++)
         save_init_node(old[i]);
     for (i32 i = 0; i < page6->count; i++)
         if (page6->children[i] != step)
             save_init_node(page6->children[i]);
-    if ((!have_minss && !save_init_tree(minss, 0)) ||
+    if (!save_init_tree(minss, 0) ||
         !save_init_tree(spot, 0) || !save_init_tree(step, 0) ||
         !save_init_tree(page2_children[1], 0) || !save_init_tree(page2_children[2], 0)) {
         finish_menu_init(0); /* Preflight has not touched the live tree. */
@@ -773,7 +805,7 @@ static int expand_tab1(struct Node *owner, int late)
     exposure6[5] = spot;
     i32 iso_order = (rows.ev->order > 0) + (rows.iso->order > 0);
     i32 spot_order = iso_order + (rows.meter->order > 0) + (rows.face->order > 0) + 2;
-    if ((!have_minss && !init_exposure_child(page6, minss, 3, iso_order+1)) ||
+    if (!init_exposure_child(page6, minss, 3, iso_order+1) ||
         !init_exposure_child(page6, spot, 6, spot_order)) {
         finish_menu_init(1);
         log_gate(GATE_INIT_TREE, "page6", "init", page6);
@@ -795,10 +827,15 @@ static int expand_tab1(struct Node *owner, int late)
     step->parent = &page2;
     if (!init_exposure_child(owner, &page2, 7, page_order)) {
         finish_menu_init(1);
-        page2.parent = (struct Node *)0;
-        page2.depth = page2.sort = page2.order = page2.serial = page2.state = 0;
         if (first_menu_event(TAB1_ROLLBACK))
             log_line("exposure: page 7/12 init failed; tab1 restored\n");
+        tab1_fail();
+        return 0;
+    }
+    /* Protect selection restoration before publishing the new candidates. */
+    if (!patch_my_menu_restore()) {
+        finish_menu_init(1);
+        log_gate(GATE_TAB1_PAGE, "tab1", "my_menu_restore", owner);
         tab1_fail();
         return 0;
     }
@@ -851,114 +888,6 @@ static int expand_tab1(struct Node *owner, int late)
     return 1;
 }
 
-enum FallbackTiming { BEFORE_INIT, AFTER_INIT, DURING_LOOKUP };
-
-static void append_minss(struct Node *parent, enum FallbackTiming timing)
-{
-    if (!parent || !parent->children || parent->count < 1 || parent->count > 32)
-        return;
-    if (tab1_done)
-        return;
-    int late = timing == DURING_LOOKUP;
-    const struct Node *iso = (void *)(caution_base + ISO_NODE);
-    const struct Node *ev = (void *)(caution_base + EXPOSURE_NODE);
-    struct Node *minss = (void *)(caution_base + MINSS_NODE);
-    i32 iso_index = -1, ev_index = -1, complete = 1, present = 0;
-    for (i32 i = 0; i < parent->count; i++) {
-        const struct Node *child = parent->children[i];
-        if (!child) {
-            complete = 0;
-            continue;
-        }
-        if (same_node(child, minss))
-            present = 1;
-        if (same_node(child, iso))
-            iso_index = i;
-        if (same_node(child, ev))
-            ev_index = i;
-    }
-    if (iso_index < 0)
-        return;
-    const struct Node *meter = (void *)(caution_base+METERING_NODE);
-    int exposure_order = parent->count >= 3 && ev_index == 0 && iso_index == 1 &&
-                         parent->children[2] && same_node(parent->children[2], meter);
-    if (exposure_order)
-        log_exposure(late ? LOOKUP_EXPOSURE : INIT_EXPOSURE, parent, "matched=exposure_order", late);
-    if (present)
-        return;
-    if (ev_index < 0) {
-        log_exposure(NO_EV, parent, "skip=has_ev=0", late);
-        return;
-    }
-    if (parent->count >= MAX_ROWS) {
-        log_exposure(BAD_COUNT, parent, "skip=count", late);
-        return;
-    }
-    if (!complete) {
-        log_exposure(BAD_LIST, parent, "skip=missing_child", late);
-        return;
-    }
-    /* getSubNode must describe the same array as the fields we modify.
-       The base vtable can now dispatch through our gated lookup wrapper. */
-    u32 getter = parent->vtable ? parent->vtable[CHILDREN_SLOT] : 0;
-    if (getter != caution_base+STOCK_CHILDREN && getter != (u32)&children_hook) {
-        log_exposure(BAD_GETTER, parent, "skip=vtable_getter", late);
-        return;
-    }
-    if (minss->vtable != (const u32 *)(caution_base+MINSS_VTABLE)) {
-        log_exposure(MINSS_VPTR, parent, "skip=minss_vtable", late);
-        return;
-    }
-    if (minss->properties != (const void *)(caution_base+MINSS_PROPERTIES)) {
-        log_exposure(MINSS_PROPS, parent, "skip=minss_properties", late);
-        return;
-    }
-    if (!iso->properties) {
-        log_exposure(ISO_PROPS, parent, "skip=iso_properties", late);
-        return;
-    }
-    if (!ev->properties) {
-        log_exposure(EV_PROPS, parent, "skip=ev_properties", late);
-        return;
-    }
-    if (!minss->children || minss->count < 1 || minss->count > 32) {
-        log_exposure(MINSS_OPTIONS, parent, "skip=minss_options", late);
-        return;
-    }
-    if (late && !exposure_order) {
-        log_exposure(LATE_ORDER, parent, "skip=late_page_order", late);
-        return;
-    }
-    if (timing != BEFORE_INIT && minss->parent) {
-        log_exposure(LATE_OWNER, parent, "skip=minss_owned", late);
-        return;
-    }
-    for (u32 i = 0; i < MAX_PAGES; i++) {
-        if (!exposure[i].parent) {
-            i32 count = parent->count;
-            if (late)
-                iso_index = count - 1;
-            if (timing != BEFORE_INIT) {
-                int initialized = init_fallback_minss(parent, minss, iso_index+1);
-                if (initialized <= 0) {
-                    log_exposure(LATE_INIT, parent, initialized ? "skip=late_native_init" :
-                                 "skip=page_init_state", late);
-                    return;
-                }
-            }
-            for (i32 j = 0; j < count; j++)
-                exposure[i].children[j + (j > iso_index)] = parent->children[j];
-            exposure[i].children[iso_index+1] = minss;
-            exposure[i].parent = parent;
-            log_exposure(late ? LATE_APPLIED : EARLY_APPLIED, parent, "inserted", late);
-            parent->children = exposure[i].children;
-            parent->count = count+1;
-            return;
-        }
-    }
-    log_exposure(NO_SPACE, parent, "skip=capacity", late);
-}
-
 static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 depth)
 {
     /* Native init supplies parent links, clones and all selection ordinals. */
@@ -975,14 +904,13 @@ static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 d
                 if (!ready) {
                     log_gate(GATE_INIT_TREE, "tab1", "stock_init", self);
                     tab1_fail();
-                } else if (!expand_tab1(self, 0)) {
-                    append_minss((struct Node *)(view_base+TAB1_PAGE_EXPOSURE), AFTER_INIT);
+                } else {
+                    expand_tab1(self, 0);
                 }
                 __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
                 return ready;
             }
         }
-        append_minss(self, BEFORE_INIT);
         __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
     }
     return native_init(self, all, count, depth);
@@ -995,13 +923,16 @@ static i32 children_hook(struct Node *parent, struct Node ***children, i32 *coun
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        if (!tab1_done && !tab1_failed && parent->count == TAB1_PAGE_COUNT) {
-            if (!view_base)
-                refresh_view();
-            if (tab1_owner(parent))
+        if (!tab1_done && !tab1_failed) {
+            if (parent->count == TAB1_PAGE_COUNT) {
+                if (!view_base)
+                    refresh_view();
                 expand_tab1(parent, 1);
+            } else if (tab1_waiting_for_depth && (u32)parent == view_base+TAB1_PAGE_EXPOSURE &&
+                       parent->parent == tab1_waiting_for_depth) {
+                expand_tab1(tab1_waiting_for_depth, 1);
+            }
         }
-        append_minss(parent, DURING_LOOKUP);
         __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
     }
     ChildrenFn original = (ChildrenFn)(caution_base+STOCK_CHILDREN);
@@ -1093,7 +1024,8 @@ void zvm_worker(void)
     static const i32 pause[2] = {0, 50000000};
     for (u32 i = 0; i < 100 && pending(); i++) {
         CALL(162, pause, 0, 0);
-        try_install(read_maps(), 1);
+        struct Modules modules = read_maps();
+        try_install(modules, 1);
     }
     if (pending())
         log_line("startup: module mapping deadline reached\n");
