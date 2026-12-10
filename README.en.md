@@ -46,7 +46,13 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
-**v0.2.1 release candidate**
+**v0.2.2**
+
+- 📌 My Menu keeps ISO AUTO Min. SS shortcuts after power cycles, including a cold boot after battery removal.
+- 🎛️ Improved saved highlight restoration when reopening My Menu → Add Item.
+- 🧾 Runtime logs report validation and patch failures.
+
+**v0.2.1**
 
 - 🛠️ Fixed a crash when opening My Menu → Add Item after expanding the Exposure menu. Valid saved selections are restored, and out-of-range selections return to a valid item.
 - 📋 The two-page Exposure layout can initialize on a later menu lookup once the menu nodes are ready.

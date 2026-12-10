@@ -19,7 +19,7 @@ static InitFn native_init;
 static ReadFn native_read;
 static u32 caution_base, wifi_ready;
 static u32 min_done, lookup_done, wifi_done, exposure_lock;
-static u32 read_logged, menu_logged;
+static u32 menu_logged;
 static u32 view_base;
 
 static struct Modules read_maps(void);
@@ -38,6 +38,16 @@ static struct Node *tab1_waiting_for_depth;
 struct ExposureRows {
     struct Node *ev, *iso, *meter, *face, *step;
 };
+
+#define MINSS_PROPERTY_LIST 0xe0964cu
+enum { MINSS_PROPERTY_COUNT = 8, MY_MENU_PROPERTY = 41, MINSS_MY_MENU_ID = 0xfc };
+struct SettingProperty { u32 id, type, value; };
+struct SettingProperties {
+    const struct SettingProperty *entries;
+    i32 search_bound;
+};
+static struct SettingProperty minss_property_entries[MINSS_PROPERTY_COUNT+1];
+static struct SettingProperties minss_properties;
 
 /* Native init recursively writes node fields and can replace child pointers.
    Journal only the subtrees that the extension initializes. */
@@ -140,11 +150,68 @@ static void log_line(const char *message)
     }
 }
 
+static void minss_property_gate(const char *stage, u32 actual, u32 expected)
+{
+    char message[112], *p = message;
+    p = put_text(p, "exposure: My Menu Min SS gate ");
+    p = put_text(p, stage);
+    p = put_text(p, " actual=0x");
+    p = put_hex(p, actual);
+    p = put_text(p, " expected=0x");
+    p = put_hex(p, expected);
+    p = put_text(p, "\n");
+    *p = 0;
+    log_line(message);
+}
+
+static void register_minss_for_my_menu(struct Node *minss)
+{
+    const struct SettingProperties *stock = minss->properties;
+    const struct SettingProperty *entries = (void *)(caution_base+MINSS_PROPERTY_LIST);
+    u8 resident;
+    i32 rc = CALL(219, (u32)stock & ~(PAGE_SIZE-1), PAGE_SIZE, &resident);
+    if (rc) {
+        minss_property_gate("object mincore", rc, 0);
+        return;
+    }
+    if (stock->entries != entries) {
+        minss_property_gate("entries offset", (u32)stock->entries-caution_base,
+                            MINSS_PROPERTY_LIST);
+        return;
+    }
+    if (stock->search_bound != MINSS_PROPERTY_COUNT) {
+        minss_property_gate("search bound", stock->search_bound, MINSS_PROPERTY_COUNT);
+        return;
+    }
+    rc = CALL(219, (u32)entries & ~(PAGE_SIZE-1), PAGE_SIZE, &resident);
+    if (rc) {
+        minss_property_gate("table mincore", rc, 0);
+        return;
+    }
+
+    /* The stock object stores 8 for eight entries. The binary search
+       probes that bound inclusively, but the next stock record belongs to a
+       different table. In the copy, index 8 is our final, valid entry. */
+    for (unsigned i = 0; i < MINSS_PROPERTY_COUNT; i++) {
+        if (entries[i].id >= MY_MENU_PROPERTY) {
+            minss_property_gate("key range", entries[i].id, MY_MENU_PROPERTY-1);
+            return;
+        }
+        if (i && entries[i-1].id >= entries[i].id) {
+            minss_property_gate("key order", entries[i].id, entries[i-1].id+1);
+            return;
+        }
+        minss_property_entries[i] = entries[i];
+    }
+    minss_property_entries[MINSS_PROPERTY_COUNT] =
+        (struct SettingProperty){MY_MENU_PROPERTY, 1, MINSS_MY_MENU_ID};
+    minss_properties.entries = minss_property_entries;
+    minss_properties.search_bound = MINSS_PROPERTY_COUNT;
+    minss->properties = &minss_properties;
+}
+
 enum MenuEvent {
-    INIT_ENTERED, LOOKUP_ENTERED,
-    TAB1_OWNER, TAB1_EXPANDED, GATE_INIT_TREE,
-    GATE_TAB1_PAGE, GATE_MINSS, GATE_SPOT, GATE_AEL, GATE_STD,
-    PAGE6_EARLY, PAGE6_LATE, PAGE7_EARLY, PAGE7_LATE, TAB1_ROLLBACK
+    GATE_INIT_TREE, GATE_TAB1_PAGE, GATE_MINSS, GATE_SPOT, GATE_AEL, GATE_STD
 };
 
 static int first_menu_event(enum MenuEvent event)
@@ -343,19 +410,27 @@ static u32 make_branch(u32 source, u32 target)
            ((0x9000 | (j1 << 13) | (j2 << 11) | ((d >> 1) & 0x7ff)) << 16);
 }
 
+static u32 map_branch_island(u32 site, u32 hint, u32 *branch)
+{
+    u32 p = (u32)zvm_sys(192, hint, PAGE_SIZE, RW, MAP_PRIVATE_ANON, -1, 0);
+    if (p >= 0xfffff001u)
+        return 0;
+    *branch = make_branch(site, p);
+    if (*branch)
+        return p;
+    CALL(91, p, PAGE_SIZE, 0);
+    return 0;
+}
+
 static u32 allocate_near(u32 site, u32 *branch)
 {
     const u32 page = site & ~(PAGE_SIZE-1);
     for (u32 step = 0x10000; step < 0x1000000; step <<= 1) {
         for (u32 above = 0; above < 2; above++) {
             u32 hint = above ? page + step : page - step;
-            u32 p = (u32)zvm_sys(192, hint, PAGE_SIZE, RW, MAP_PRIVATE_ANON, -1, 0);
-            if (p >= 0xfffff001u)
-                continue;
-            *branch = make_branch(site, p);
-            if (*branch)
+            u32 p = map_branch_island(site, hint, branch);
+            if (p)
                 return p;
-            CALL(91, p, PAGE_SIZE, 0);
         }
     }
     return 0;
@@ -437,15 +512,81 @@ static void restore_my_menu_position(void *settings, i32 mode, u8 *group, u8 *ro
         *row = 0;
 }
 
+static u32 allocate_my_menu_gap(u32 site, u32 *branch)
+{
+    /* Only page starts within Thumb BL range are usable. Keep mmap as a
+       hint, so a mapping added after this snapshot cannot be overwritten. */
+    const u32 origin = site+4;
+    const u32 page_mask = ~(PAGE_SIZE-1);
+    u32 next = origin > 0x1000000u ? (origin-0x1000000u+PAGE_SIZE-1) & page_mask : PAGE_SIZE;
+    u32 limit = origin <= 0xfeffffffu ? (origin+0xffffffu) & page_mask : 0xffffe000u;
+    long fd = CALL(5, "/proc/self/maps", 0, 0);
+    if (fd < 0) {
+        log_patch_error("my_menu maps open", site, fd, 0);
+        return 0;
+    }
+
+    char buf[512], line[24];
+    unsigned used = 0;
+    long size = 0;
+    u32 island = 0;
+    int saw_range = 0;
+    while (!island && next <= limit && (size = CALL(3, fd, buf, sizeof(buf))) > 0) {
+        for (long i = 0; i < size && !island && next <= limit; i++) {
+            if (buf[i] != '\n') {
+                if (used < sizeof(line)-1)
+                    line[used++] = buf[i];
+                continue;
+            }
+            line[used] = 0;
+            used = 0;
+            const char *p = line;
+            u32 base = hex(&p);
+            if (*p++ != '-')
+                continue;
+            u32 end = hex(&p);
+            if (end <= base || *p != ' ' || ((base|end) & (PAGE_SIZE-1)))
+                continue;
+            saw_range = 1;
+            if (base > next) {
+                /* Try the end of a gap on the left, or its start on the right. */
+                u32 hint = base <= site ? base-PAGE_SIZE : next;
+                if (hint > limit)
+                    hint = limit;
+                island = map_branch_island(site, hint, branch);
+            }
+            if (end > next)
+                next = end;
+        }
+    }
+    if (size < 0)
+        log_patch_error("my_menu maps read", site, size, 0);
+    else if (!island && size == 0 && saw_range && next <= limit)
+        island = map_branch_island(site, next, branch);
+    CALL(6, fd, 0, 0);
+    return island;
+}
+
 static u32 stage_my_menu_island(u32 site, u32 *branch)
 {
     u32 island = allocate_near(site, branch);
     if (!island)
+        island = allocate_my_menu_gap(site, branch);
+    if (!island) {
+        log_patch_error("my_menu no reachable island", site, -12, 0);
         return 0;
+    }
     u32 *code = (u32 *)island;
     code[0] = 0xf000f8df; /* ldr.w pc,[pc], preserving LR from the new BL. */
     code[1] = (u32)&restore_my_menu_position;
-    if (CALL(CACHEFLUSH, island, island+8, 0) || CALL(125, island, PAGE_SIZE, RX)) {
+    i32 rc = CALL(CACHEFLUSH, island, island+8, 0);
+    const char *stage = "my_menu island cacheflush";
+    if (!rc) {
+        stage = "my_menu island mprotect RX";
+        rc = CALL(125, island, PAGE_SIZE, RX);
+    }
+    if (rc) {
+        log_patch_error(stage, site, rc, island);
         CALL(91, island, PAGE_SIZE, 0);
         return 0;
     }
@@ -514,8 +655,6 @@ static int patch_my_menu_restore(void)
         log_patch_error(step, address, rc, instruction);
         return 0;
     }
-    log_line(island ? "exposure: my_menu restore bounds checked\n" :
-                      "exposure: my_menu restore uses first-item fallback\n");
     return 1;
 }
 
@@ -550,17 +689,13 @@ static i32 backup_read_hook(u32 id, void *out)
 {
     if (__atomic_load_n(&wifi_ready, __ATOMIC_ACQUIRE) && out) {
         u8 value;
-        u32 bit;
         switch (id) {
-        case WIFI_MENU: value = 1; bit = 1; break;
-        case WLAN_B: value = (u8)config.wifi_b; bit = 2; break;
-        case WLAN_C: value = (u8)config.wifi_c; bit = 4; break;
+        case WIFI_MENU: value = 1; break;
+        case WLAN_B: value = (u8)config.wifi_b; break;
+        case WLAN_C: value = (u8)config.wifi_c; break;
         default: return native_read(id, out);
         }
         *(u8 *)out = value;
-        if (!(__atomic_fetch_or(&read_logged, bit, __ATOMIC_RELAXED) & bit))
-            log_line(bit == 1 ? "wifi: menu attribute read\n" :
-                     bit == 2 ? "wifi: GO attribute read\n" : "wifi: STA attribute read\n");
         return 0;
     }
     return native_read(id, out);
@@ -698,29 +833,7 @@ static void tab1_fail(void)
     log_line("exposure: tab1 gate failed; stock exposure retained\n");
 }
 
-static void log_page6_depth(const struct Node *owner, const struct Node *page6,
-                            i32 depth, int late)
-{
-    static u32 logged;
-    static i32 last_depth[2];
-    u32 bit = 1u << late;
-    if ((logged & bit) && last_depth[late] == depth)
-        return;
-    logged |= bit;
-    last_depth[late] = depth;
-    char message[128], *p = message;
-    p = put_text(p, "exposure: gate page6 depth node=");
-    p = put_hex(p, (u32)page6);
-    p = put_text(p, " value=0x");
-    p = put_hex(p, (u32)depth);
-    p = put_text(p, " owner_depth=0x");
-    p = put_hex(p, (u32)owner->depth);
-    p = put_text(p, late ? " lookup waiting\n" : " init waiting\n");
-    *p = 0;
-    log_line(message);
-}
-
-static int expand_tab1(struct Node *owner, int late)
+static int expand_tab1(struct Node *owner)
 {
     if (!tab1_owner(owner))
         return 0;
@@ -728,14 +841,6 @@ static int expand_tab1(struct Node *owner, int late)
         return 1;
     if (tab1_failed)
         return 0;
-    if (first_menu_event(TAB1_OWNER)) {
-        char message[80], *p = message;
-        p = put_text(p, "exposure: tab1 owner=");
-        p = put_hex(p, (u32)owner);
-        p = put_text(p, " matched pages=11\n");
-        *p = 0;
-        log_line(message);
-    }
     struct Node *page6 = owner->children[5];
     if (owner->depth < 0 || owner->depth >= 63) {
         log_gate(GATE_TAB1_PAGE, "owner", "depth", owner);
@@ -746,7 +851,6 @@ static int expand_tab1(struct Node *owner, int late)
     if (depth < 1 || depth >= 64) {
         /* The native tree can publish an unusable depth before lookup. */
         tab1_waiting_for_depth = owner;
-        log_page6_depth(owner, page6, depth, late);
         return 0;
     }
     tab1_waiting_for_depth = 0;
@@ -792,6 +896,8 @@ static int expand_tab1(struct Node *owner, int late)
         tab1_fail();
         return 0;
     }
+    /* The journal already owns Min SS, including the original property pointer. */
+    register_minss_for_my_menu(minss);
     i32 selected_page = owner->sort;
     struct Node *selected_row = (struct Node *)0;
     if (page6->sort > 0 && page6->sort <= page6->count)
@@ -827,8 +933,7 @@ static int expand_tab1(struct Node *owner, int late)
     step->parent = &page2;
     if (!init_exposure_child(owner, &page2, 7, page_order)) {
         finish_menu_init(1);
-        if (first_menu_event(TAB1_ROLLBACK))
-            log_line("exposure: page 7/12 init failed; tab1 restored\n");
+        log_line("exposure: page 7/12 init failed; tab1 restored\n");
         tab1_fail();
         return 0;
     }
@@ -876,23 +981,12 @@ static int expand_tab1(struct Node *owner, int late)
     owner->children = tab1_pages;
     owner->count = 12;
     tab1_done = 1;
-    if (first_menu_event(late ? PAGE6_LATE : PAGE6_EARLY))
-        log_line(late ? "exposure: page 6/12 assembled rows=6 lookup\n" :
-                        "exposure: page 6/12 assembled rows=6 init\n");
-    if (first_menu_event(late ? PAGE7_LATE : PAGE7_EARLY))
-        log_line(late ? "exposure: page 7/12 assembled rows=3 lookup\n" :
-                        "exposure: page 7/12 assembled rows=3 init\n");
-    if (first_menu_event(TAB1_EXPANDED))
-        log_line(late ? "exposure: tab1 expanded to 12 pages lookup\n" :
-                        "exposure: tab1 expanded to 12 pages init\n");
     return 1;
 }
 
 static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 depth)
 {
     /* Native init supplies parent links, clones and all selection ordinals. */
-    if (first_menu_event(INIT_ENTERED))
-        log_line("exposure: init entered\n");
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
@@ -905,7 +999,7 @@ static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 d
                     log_gate(GATE_INIT_TREE, "tab1", "stock_init", self);
                     tab1_fail();
                 } else {
-                    expand_tab1(self, 0);
+                    expand_tab1(self);
                 }
                 __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
                 return ready;
@@ -918,8 +1012,6 @@ static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 d
 
 static i32 children_hook(struct Node *parent, struct Node ***children, i32 *count)
 {
-    if (first_menu_event(LOOKUP_ENTERED))
-        log_line("exposure: lookup entered\n");
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
@@ -927,10 +1019,10 @@ static i32 children_hook(struct Node *parent, struct Node ***children, i32 *coun
             if (parent->count == TAB1_PAGE_COUNT) {
                 if (!view_base)
                     refresh_view();
-                expand_tab1(parent, 1);
+                expand_tab1(parent);
             } else if (tab1_waiting_for_depth && (u32)parent == view_base+TAB1_PAGE_EXPOSURE &&
                        parent->parent == tab1_waiting_for_depth) {
-                expand_tab1(tab1_waiting_for_depth, 1);
+                expand_tab1(tab1_waiting_for_depth);
             }
         }
         __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
@@ -972,10 +1064,9 @@ static void prepare_lookup(struct Modules m)
         log_line("exposure: lookup slot gate failed\n");
         return;
     }
-    log_line("exposure: lookup hook ready\n");
 }
 
-static void try_install(struct Modules m, int deferred)
+static void try_install(struct Modules m)
 {
     if (!view_base && m.view_base)
         view_base = m.view_base;
@@ -988,10 +1079,7 @@ static void try_install(struct Modules m, int deferred)
             stage_hook(&h, m.caution.base+INIT_VA, (u32)&node_init_hook)) {
             caution_base = m.caution.base;
             native_init = (InitFn)((h.island + 8) | 1);
-            if (enable_hook(h)) {
-                log_line(deferred ? "exposure: native init hook ready (deferred)\n" :
-                                    "exposure: native init hook ready (DT_INIT)\n");
-            } else {
+            if (!enable_hook(h)) {
                 lookup_done = 1;
                 log_line("exposure: could not install native init branch\n");
             }
@@ -1007,7 +1095,6 @@ static void try_install(struct Modules m, int deferred)
         wifi_done = 1;
         if (has_span(m.caution, WIFI_VA-16, 24) && patch_wifi(menu)) {
             __atomic_store_n(&wifi_ready, 1, __ATOMIC_RELEASE);
-            log_line("wifi: native reader and RAM menu byte ready\n");
         } else {
             log_line("wifi: patch skipped; native reads retained\n");
         }
@@ -1025,7 +1112,7 @@ void zvm_worker(void)
     for (u32 i = 0; i < 100 && pending(); i++) {
         CALL(162, pause, 0, 0);
         struct Modules modules = read_maps();
-        try_install(modules, 1);
+        try_install(modules);
     }
     if (pending())
         log_line("startup: module mapping deadline reached\n");
@@ -1066,7 +1153,7 @@ __attribute__((visibility("default"))) void zvm_init(void)
             log_line("wifi: startup byte gate or reader hook failed\n");
         }
     }
-    try_install(initial, 0);
+    try_install(initial);
     if (pending()) {
         const u32 stack = (u32)zvm_sys(192, 0, 0x8000, RW, MAP_PRIVATE_ANON, -1, 0);
         if (stack >= 0xfffff001u || zvm_clone((void *)(stack+0x8000)) < 0) {
