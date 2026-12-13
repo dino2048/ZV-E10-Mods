@@ -52,6 +52,11 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
+**v0.3.0**
+
+- 🌙 Added native **Multi Frame NR (MFNR)** unlock (`mfnr=1`, default off), restoring Sony's native Multi Frame NR entry to the top of the ISO list (matching A6400 layout) with 4-frame high-ISO JPEG compositing.
+- 🛡️ Preserves native Caution guards (automatically greyed out in RAW / RAW+JPEG) and works cleanly alongside two-page Exposure, 5 GHz Wi-Fi, and ZV-E10-Custom-LUT.
+
 **v0.2.2**
 
 - 📌 My Menu keeps ISO AUTO Min. SS shortcuts after power cycles, including a cold boot after battery removal.
