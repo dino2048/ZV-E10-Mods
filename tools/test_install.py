@@ -93,7 +93,7 @@ class InstallTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 mod.configure(value)
         self.assertEqual(mod.DEFAULT_CONFIG,
-                         b"exposure=0\nwifi_5g=0\nwifi_b=2\nwifi_c=22\n")
+                         b"exposure=1\nwifi_5g=1\nwifi_b=2\nwifi_c=22\n")
 
     def test_install_upgrade_and_uninstall_coexist(self):
         cam = MemoryCamera()

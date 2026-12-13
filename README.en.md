@@ -82,7 +82,7 @@ Before modifying the camera for the first time, use [zv-e10-toolkit](https://git
 
 ## Safety & Design
 
-- **Opt-in modules**: Every module defaults to off and is toggled independently in `/setting/zvm/zvm.cfg` (`exposure=0/1`, `wifi_5g=0/1`).
+- **Independent toggles (enabled by default)**: Both modules default to on after installation and can be toggled independently in `/setting/zvm/zvm.cfg` (`exposure=0/1`, `wifi_5g=0/1`).
 - **Zero `/usr` or Backup writes**: Standard installation only writes under `/setting/zvm/` and appends one line to `/etc/ld.so.preload`—no `/usr` remounts, no system-library patching, and no Backup writes.
 - **Clean coexistence**: Uninstalling removes only this plugin’s dedicated preload line and leaves [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) untouched.
 

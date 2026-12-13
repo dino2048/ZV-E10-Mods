@@ -82,7 +82,7 @@ ZV-E10 与一代 A7C 使用相同的无线硬件，固件内同样自带原生 2
 
 ## 特性与安全
 
-- **独立开关，默认关闭**：两个模块通过 `/setting/zvm/zvm.cfg` 分别控制（`exposure=0/1`、`wifi_5g=0/1`），只开启你需要的功能。
+- **独立开关，默认全开**：安装后默认同时开启曝光页与 5 GHz Wi-Fi，也可通过 `/setting/zvm/zvm.cfg` 分别控制（`exposure=0/1`、`wifi_5g=0/1`），按需关闭不需要的功能。
 - **零改原厂固件与 Backup**：日常安装只写入 `/setting/zvm/` 并在 `/etc/ld.so.preload` 追加一行；不重挂 `/usr` 为可写，不改原厂系统库和 Backup 属性。
 - **多插件共存**：卸载时仅移除本项目在 `/etc/ld.so.preload` 中的独占行，与 [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) 完全互不干扰。
 
