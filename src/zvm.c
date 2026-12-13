@@ -14,7 +14,7 @@ typedef i32 (*ChildrenFn)(struct Node *, struct Node ***, i32 *);
 struct Module { u32 base, end; };
 struct Modules { struct Module caution, backup, caution_data; u32 view_base; };
 
-static struct Config config = {0, 0, 2, 22};
+static struct Config config = {0, 0, 2, 22, 0};
 static InitFn native_init;
 static ReadFn native_read;
 static u32 caution_base, wifi_ready;
@@ -264,7 +264,7 @@ static int read_small(const char *path, char *buffer, u32 size)
 static int parse_config(const char *input, u32 size, struct Config *out)
 {
     u32 seen = 0;
-    struct Config parsed = {0, 0, 2, 22};
+    struct Config parsed = {0, 0, 2, 22, 0};
     while (size) {
         u32 n = 0;
         while (n < size && input[n] != '\n')
@@ -293,6 +293,8 @@ static int parse_config(const char *input, u32 size, struct Config *out)
                 bit = 4; parsed.wifi_b = v;
             } else if (key == 6 && equal(input, "wifi_c", 6) && v && v <= 26) {
                 bit = 8; parsed.wifi_c = v;
+            } else if (key == 4 && equal(input, "mfnr", 4) && v < 2) {
+                bit = 32; parsed.mfnr = v;
             } else if (key == 7 && equal(input, "lcd_cal", 7) && v < 2) {
                 bit = 16; /* Accept the legacy setting on upgrade. */
             } else {
@@ -984,8 +986,50 @@ static int expand_tab1(struct Node *owner)
     return 1;
 }
 
+/* Private list: the stock ISO arrays are shared by several menus. */
+static struct Node *iso_list[ISO_RK_COUNT + 1];
+static u32 mfnr_done, mfnr_lock, mfnr_ready;
+
+static void prepare_mfnr(struct Node *iso, int initializing)
+{
+    if (!config.mfnr || !mfnr_ready || iso != (void *)(caution_base + ISO_NODE) ||
+        __atomic_load_n(&mfnr_done, __ATOMIC_ACQUIRE))
+        return;
+    while (__atomic_exchange_n(&mfnr_lock, 1, __ATOMIC_ACQUIRE)) {}
+    struct Node *nr = (void *)(caution_base + MFNR_NODE);
+    i32 n = iso->count;
+    struct Node **old = iso->children;
+    if (__atomic_load_n(&mfnr_done, __ATOMIC_RELAXED) || !nr->children || n != ISO_RK_COUNT ||
+        (!initializing && iso->depth > 0) ||
+        (u32)iso->vtable != caution_base + ISO_VTABLE ||
+        (u32)nr->vtable != caution_base + MFNR_VTABLE || nr->count != 40 ||
+        (u32)old != caution_base + ISO_RK_TABLE)
+        goto out;
+    for (i32 i = 0; i < n; i++) {
+        if (!old[i])
+            goto out;
+        if (old[i] == nr)
+            goto done;
+    }
+    iso_list[0] = nr;
+    for (i32 i = 0; i < n; i++)
+        iso_list[i+1] = old[i];
+    nr->parent = iso;
+    nr->state = 1;
+    nr->order = nr->serial = -1;
+    iso->children = iso_list;
+    iso->count = n + 1;
+done:
+    __atomic_store_n(&mfnr_done, 1, __ATOMIC_RELEASE);
+out:
+    __atomic_store_n(&mfnr_lock, 0, __ATOMIC_RELEASE);
+}
+
 static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 depth)
 {
+    prepare_mfnr(self, 1);
+    if (!config.exposure)
+        return native_init(self, all, count, depth);
     /* Native init supplies parent links, clones and all selection ordinals. */
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
@@ -1070,7 +1114,7 @@ static void try_install(struct Modules m)
 {
     if (!view_base && m.view_base)
         view_base = m.view_base;
-    if (config.exposure && !min_done && m.caution.base && node_pages_ready(m.caution.base)) {
+    if ((config.exposure || config.mfnr) && !min_done && m.caution.base && node_pages_ready(m.caution.base)) {
         static const u8 original[] = {0x2d,0xe9,0xf0,0x4f,0x87,0xb0,0x00,0xaf,0x99,0x46,0x00,0x23};
         struct Hook h;
         min_done = 1;
@@ -1078,16 +1122,24 @@ static void try_install(struct Modules m)
             equal((void *)(m.caution.base+INIT_VA), original, sizeof(original)) &&
             stage_hook(&h, m.caution.base+INIT_VA, (u32)&node_init_hook)) {
             caution_base = m.caution.base;
+            u8 resident;
+            mfnr_ready = config.mfnr &&
+                m.caution_data.base == caution_base + 0xf97000u &&
+                m.caution_data.end >= caution_base + ISO_RK_TABLE + ISO_RK_COUNT * 4 &&
+                !CALL(219, (caution_base + MFNR_NODE) & ~(PAGE_SIZE-1), PAGE_SIZE, &resident);
             native_init = (InitFn)((h.island + 8) | 1);
             if (!enable_hook(h)) {
+                mfnr_ready = 0;
                 lookup_done = 1;
-                log_line("exposure: could not install native init branch\n");
+                log_line("menu: could not install native init branch\n");
             }
         } else {
             lookup_done = 1;
-            log_line("exposure: native byte gate or branch staging failed\n");
+            log_line("menu: native byte gate or branch staging failed\n");
         }
     }
+    if (mfnr_ready && m.caution.base == caution_base)
+        prepare_mfnr((void *)(caution_base + ISO_NODE), 0);
     if (config.exposure && min_done && !lookup_done)
         prepare_lookup(m);
     if (config.wifi_5g && !wifi_done && m.caution.base) {
@@ -1103,7 +1155,9 @@ static void try_install(struct Modules m)
 
 static int pending(void)
 {
-    return (config.exposure && !lookup_done) || (config.wifi_5g && !wifi_done);
+    return (config.mfnr && (!min_done || (mfnr_ready &&
+            !__atomic_load_n(&mfnr_done, __ATOMIC_ACQUIRE)))) ||
+           (config.exposure && !lookup_done) || (config.wifi_5g && !wifi_done);
 }
 
 void zvm_worker(void)
@@ -1134,7 +1188,7 @@ __attribute__((visibility("default"))) void zvm_init(void)
         return;
     n = read_small("/setting/zvm/zvm.cfg", data, sizeof(data));
     if (n == -2)
-        return; /* Both optional modules default off. */
+        return; /* All optional modules default off. */
     if (n < 0 || n == sizeof(data) || !parse_config(data, (u32)n, &config)) {
         log_line("startup: invalid configuration; features off\n");
         return;

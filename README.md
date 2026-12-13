@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>第一代 Sony ZV-E10 原厂功能解锁插件</strong><br>
-  两页曝光菜单 · 5 GHz Wi-Fi · 仅在运行内存中生效
+  两页曝光菜单 · MFNR · 5 GHz Wi-Fi · 仅在运行内存中生效
 </p>
 
 <p align="center">
@@ -37,6 +37,12 @@
 - **原生体验**：直接使用索尼原厂菜单节点、选项、自动曝光逻辑、设置保存和多语言界面，不新增 UI 资源。
 - **我的菜单**支持从两页曝光中添加条目，并恢复有效的光标位置。
 
+### 多帧降噪（MFNR）
+
+在 `/setting/zvm/zvm.cfg` 中设置 `mfnr=1`，冷启动后打开 ISO 列表，选择首项「多帧降噪」。此功能默认关闭，可独立于曝光页和 Wi-Fi 启用。改回 `mfnr=0` 并冷启动即可关闭。
+
+机主在 2.03 上确认二级菜单 ISO 数值一致，JPEG 单张模式下高 ISO 拍摄会连拍 4 帧并合成一张照片。2.02 的 MFNR 仅通过离线验证。遇到未知 ISO 布局时插件保留原菜单。
+
 ### 📶 原生 5 GHz Wi-Fi（纯内存版）
 
 ZV-E10 与一代 A7C 使用相同的无线硬件，固件内同样自带原生 2.4 / 5 GHz 频带菜单。开启 `wifi_5g=1` 后，插件仅在内存中启用原厂频带菜单和无线区域配置，无需修改 `/usr/lib/CautionConfig.so`，也无需写入三项 Backup 属性：
@@ -66,7 +72,7 @@ ZV-E10 与一代 A7C 使用相同的无线硬件，固件内同样自带原生 2
    ```sh
    python -B tools/install.py detect --session-dir SESSION --toolkit-client CLIENT
    ```
-3. **选择功能并安装**：复制 `zvm.cfg.example`，按需将 `exposure` 和/或 `wifi_5g` 设为 `1`，在机主授权的可写会话中执行安装：
+3. **选择功能并安装**：复制 `zvm.cfg.example`，按需将 `exposure`、`mfnr`、`wifi_5g` 设为 `1`，在机主授权的可写会话中执行安装：
    ```sh
    python -B tools/install.py install --session-dir SESSION --toolkit-client CLIENT --config zvm.cfg
    ```
@@ -82,7 +88,7 @@ ZV-E10 与一代 A7C 使用相同的无线硬件，固件内同样自带原生 2
 
 ## 特性与安全
 
-- **独立开关，默认全开**：安装后默认同时开启曝光页与 5 GHz Wi-Fi，也可通过 `/setting/zvm/zvm.cfg` 分别控制（`exposure=0/1`、`wifi_5g=0/1`），按需关闭不需要的功能。
+- 全新安装若未提供自定义配置，曝光页和 Wi-Fi 默认开启，MFNR 默认关闭。示例配置的三项功能均关闭。
 - **零改原厂固件与 Backup**：日常安装只写入 `/setting/zvm/` 并在 `/etc/ld.so.preload` 追加一行；不重挂 `/usr` 为可写，不改原厂系统库和 Backup 属性。
 - **多插件共存**：卸载时仅移除本项目在 `/etc/ld.so.preload` 中的独占行，与 [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) 完全互不干扰。
 

@@ -348,7 +348,69 @@ def prepare_my_menu_scan(arm, owner):
     return model, widget, saved_position, registrations
 
 
+def mfnr_tree(arm):
+    prepare_exposure_tree(arm)
+    nr, table = CAUTION+0x10FEAB4, CAUTION+0x10A280C
+    opts = SCRATCH+0x5000
+    for vt in (CAUTION+0xFB2798, CAUTION+0xFACB80):
+        arm.u.mem_write(vt, bytes(arm.u.mem_read(BASE_VT, 0x100)))
+    arm.put(ISO, CAUTION+0xFB2798, table, 34)
+    arm.put(nr, CAUTION+0xFACB80, opts, 40, 0x7000)
+    leaves = [SCRATCH+0x6000+40*i for i in range(74)]
+    for i, node in enumerate(leaves):
+        arm.put(node, BASE_VT, 0, 0, 0x8000+i)
+    arm.put(opts, *leaves[:40])
+    arm.put(table, *leaves[40:])
+    return nr, table, leaves
+
+
 class Prototype(unittest.TestCase):
+    def test_mfnr_before_recursive_init(self):
+        for exposure in (0, 1):
+            arm = Replay(config=f"mfnr=1\nexposure={exposure}\n".encode())
+            arm.call(arm.init)
+            nr, table, leaves = mfnr_tree(arm)
+            self.assertEqual(arm.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
+            children = arm.word(ISO+4)
+            self.assertEqual(arm.word(ISO+8), 35)
+            self.assertEqual([arm.word(children+4*i) for i in range(35)], [nr]+leaves[40:])
+            self.assertEqual(arm.word(table), leaves[40])
+            self.assertEqual(arm.word(nr+16), ISO)
+            for i, node in enumerate(leaves[:40]):
+                self.assertEqual(arm.word(node+16), nr)
+                self.assertEqual(arm.word(node+32), i+1)
+            self.assertEqual(arm.word(nr+32), 1)
+            self.assertEqual(arm.word(leaves[40]+32), 2)
+            arm.call(arm.symbols["zvm_worker"])
+            self.assertEqual(arm.word(ISO+8), 35)
+
+    def test_mfnr_worker_and_gates(self):
+        for case in ("worker", "disabled", "iso", "nr", "count", "original", "existing", "late", "table", "missing", "version"):
+            with self.subTest(case=case):
+                arm = Replay(config=b"mfnr=0\n" if case == "disabled" else b"mfnr=1\n")
+                if case == "version":
+                    arm.paths["/version.txt"] = b"unknown"
+                if case == "missing":
+                    arm.fail_mincore = CAUTION + 0x10FE000
+                if case == "original":
+                    arm.u.mem_write(CAUTION+INIT+11, b"\x24")
+                arm.call(arm.init)
+                nr, table, _ = mfnr_tree(arm)
+                if case == "iso": arm.put(ISO, BASE_VT)
+                if case == "nr": arm.put(nr, BASE_VT)
+                if case == "table":
+                    arm.put(ISO+4, table+4)
+                if case == "count": arm.put(nr+8, 39)
+                if case == "existing": arm.put(table, nr)
+                if case == "late": arm.put(ISO+20, 4)
+                arm.call(arm.symbols["zvm_worker"])
+                if case == "worker":
+                    self.assertEqual(arm.word(arm.word(ISO+4)), nr)
+                    self.assertEqual(arm.word(ISO+8), 35)
+                else:
+                    expected = table+4 if case == "table" else table
+                    self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)), (expected, 34))
+
     def test_my_menu_add_item_restores_valid_position_or_falls_back(self):
         for exposure, late, island_mode in ((0, False, "normal"), (1, False, "normal"),
                                              (1, True, "normal"), (1, True, "unavailable"),

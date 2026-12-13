@@ -4,8 +4,8 @@
     "30110_06.2026060501"
   ],
   "file": "libzvm_preload.so",
-  "bytes": 22216,
-  "sha256": "81369e9c0f3605da36b550dd513ec0f1fd799938afc9266d2b8067461d898282",
-  "dt_init": "0x3aac",
+  "bytes": 26476,
+  "sha256": "e1d5029b6d1093807cadfec63bbc4f928ec83ef7ba21631685e4434f428e67e3",
+  "dt_init": "0x3dec",
   "dt_needed": []
 }

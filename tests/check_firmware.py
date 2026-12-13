@@ -65,6 +65,10 @@ def check_exposure_nodes(caution, view):
     rel = relocations(caution, cs)
 
     expected = {
+        "cmnViewSettingNodesISOSensitivityTypeRK": 0x10A280C,
+        "cmnViewSettingNodeISOSensitivityMultiFrameNoiseReduct": 0x10FEAB4,
+        "_ZTV39CmnViewSettingNodeMultiFrameNoiseReduct": 0xFACB78,
+        "_ZTV32CmnViewSettingNodeISOSensitivity": 0xFB2790,
         "cmnViewSettingNodeRootExposureCompensation": 0x10EA7D8,
         "cmnViewSettingNodeRootISOSensitivity": 0x10E7D54,
         "cmnViewSettingNodeRootMeteringMode": 0x10E818C,
@@ -98,6 +102,8 @@ def check_exposure_nodes(caution, view):
             raise ValueError(f"CautionConfig {name}: expected {value:#x}, got {vals.get(name)}")
 
     counts = {
+        "cmnViewSettingNodesNumOfISOSensitivityTypeRK": (0x1099B64, 34),
+        "cmnViewSettingNodesNumOfMultiFrameNoiseReductDefault": (0x10A3F48, 40),
         "cmnViewSettingNodesNumOfSpotMeteringLinkDefault": (0x10A42D4, 2),
         "cmnViewSettingNodesNumOfAelWShutterDefault": (0x109838C, 3),
         "cmnViewSettingNodesNumOfAelWShutterType01": (0x10A0728, 3),
@@ -107,6 +113,12 @@ def check_exposure_nodes(caution, view):
     for name, (address, value) in counts.items():
         if vals.get(name, -1) != address or read_u32(caution, address) != value:
             raise ValueError(f"CautionConfig {name}: expected {value} at {address:#x}")
+
+    for table in (0xFB2798, 0xFACB80):
+        init = rel.get(table + 0xF8)
+        if not init or init[0] != 2 or syms[init[1]][0] != "_ZN18CmnViewSettingNode4initEPPS_ii":
+            raise ValueError("ISO/MFNR native init slot changed")
+    print("ISO TypeRK (34), MFNR (40), vtables and native init slots verified.")
 
     # The derived AEL vtable still dispatches init through the shared base init.
     slot = rel.get(0xFB2C20+0x100)

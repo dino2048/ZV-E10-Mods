@@ -5,7 +5,7 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 typedef int i32;
 
-struct Config { u32 exposure, wifi_5g, wifi_b, wifi_c; };
+struct Config { u32 exposure, wifi_5g, wifi_b, wifi_c, mfnr; };
 struct Node {
     const u32 *vtable;
     struct Node **children;
@@ -27,6 +27,11 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 
 /* Existing six-row Exposure page (Tab 1 index 5, 6/11). */
 #define EXPOSURE_NODE 0x10ea7d8u
+#define ISO_RK_TABLE 0x10a280cu
+#define ISO_RK_COUNT 34
+#define ISO_VTABLE 0xfb2798u
+#define MFNR_NODE 0x10feab4u
+#define MFNR_VTABLE 0xfacb80u
 #define ISO_NODE 0x10e7d54u
 #define METERING_NODE 0x10e818cu
 #define FACE_NODE 0x10ea328u

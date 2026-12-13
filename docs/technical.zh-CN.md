@@ -2,9 +2,19 @@
 
 支持 Sony ZV-E10 一代 2.02（`30110_05.2025031501`）与 2.03（`30110_06.2026060501`）。2.02 与 2.03 的 `CautionConfig.so`、`libbackup.so`、`libWlanResource.so`、`viewUnified2.so` 逐字节完全一致，仅 `libObj.so` 不同（安装器按版本号分别校验其 SHA-256，插件运行时不修改 `libObj.so`）。既有 Min SS 与 5 GHz 功能有两个固件版本的实机记录。两页曝光布局与「添加项目」修复均通过两版 ARM 仿真。2.02 实机已确认冷启动后显示 12 页，并成功添加「我的菜单」条目。
 
+## 多帧降噪
+
+`mfnr=0` 或省略该键时关闭。设为 `1` 可独立使用，不需要 `exposure=1`。初始化入口与曝光功能共用，只有启用曝光功能才执行 Tab 1 扩展。MFNR 不读写 Backup，不修改磁盘上的原厂库。
+
+1. 验证进程、固件、映射与原厂初始化入口字节。核对 ISO 根节点 `+0x10E7D54` 和 MFNR 节点 `+0x10FEAB4` 的虚表分别为 `+0xFB2798`、`+0xFACB80`。偏移均相对 CautionConfig.so。
+2. 仅处理 34 项 TypeRK 数组 `+0x10A280C` 和具备 40 项子表的 MFNR。发现已有节点、签名不符或布局未知时不重复插入。
+3. 在 ISO 的原厂 init 前，将 MFNR 放入私有数组的首位，顺移原有 34 项。后台线程只在 ISO 尚未初始化时兜底。由原厂递归建立父链接、顺序和序号，避免底部 ISO 与左侧图标错位。
+
+两版固件离线核对符号与原厂递归初始化。机主在 2026-12-13 使用 2.03 实验版冷启动，确认中文标题和图标、二级 ISO 数值一致及 JPEG 单张高 ISO 四帧合成。2.02 未做 MFNR 实机验收。
+
 ## 运行机制
 
-动态加载器从 `/etc/ld.so.preload` 读取 `/setting/zvm/libzvm_preload.so`。ARM EABI `DT_INIT` 入口先检查精确进程名和版本，再读 `/setting/zvm/zvm.cfg`。空缺或无效配置关闭两项功能。启用后检查 `/proc/self/maps` 和目标原始字节，使用匿名内存中的跳板保留原函数入口。写入时恢复页面保护并同步指令缓存。所有运行时状态在进程内，诊断写入 `/tmp/zvm_mod.log`。
+动态加载器从 `/etc/ld.so.preload` 读取 `/setting/zvm/libzvm_preload.so`。ARM EABI `DT_INIT` 入口先检查精确进程名和版本，再读 `/setting/zvm/zvm.cfg`。空缺或无效配置关闭全部功能。启用后检查 `/proc/self/maps` 和目标原始字节，使用匿名内存中的跳板保留原函数入口。写入时恢复页面保护并同步指令缓存。所有运行时状态在进程内，诊断写入 `/tmp/zvm_mod.log`。
 
 | 位置（ELF VMA） | 静态核对与用途 |
 | --- | --- |

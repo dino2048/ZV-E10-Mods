@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Native feature unlocks for the first-generation Sony ZV-E10</strong><br>
-  Two-page Exposure menu · 5 GHz Wi-Fi · Runs in memory
+  Two-page Exposure menu · MFNR · 5 GHz Wi-Fi · Runs in memory
 </p>
 
 <p align="center">
@@ -37,6 +37,12 @@ Sony’s firmware already contains the native exposure nodes used by the A6400 /
 - **Native integration**: Uses Sony’s stock menu nodes, options, auto-exposure logic, settings persistence, and camera languages. No new UI resources are added.
 - **My Menu** can add items from both Exposure pages and restore a valid saved highlight.
 
+### Multi Frame NR (MFNR)
+
+Set `mfnr=1` in `/setting/zvm/zvm.cfg` and cold-start the camera. Open ISO and select **Multi Frame NR** at the top. This option defaults to off and works independently of the Exposure and Wi-Fi switches. Set `mfnr=0` and cold-start again to disable it.
+
+On firmware 2.03, the owner verified the ISO values and a four-frame composite in single-shot JPEG at high ISO. Firmware 2.02 has offline coverage only for MFNR. Unrecognized ISO layouts are left unchanged.
+
 ### 📶 Native 5 GHz Wi-Fi (In-Memory)
 
 The ZV-E10 shares the same wireless hardware as the original A7C and includes Sony’s hidden 2.4 / 5 GHz band menu. Enabling `wifi_5g=1` activates the band menu and wireless region profile purely in memory—without patching `/usr/lib/CautionConfig.so` on disk or writing the three Backup properties:
@@ -66,7 +72,7 @@ Before modifying the camera for the first time, use [zv-e10-toolkit](https://git
    ```sh
    python -B tools/install.py detect --session-dir SESSION --toolkit-client CLIENT
    ```
-3. **Configure & install**: Copy `zvm.cfg.example`, enable `exposure=1` and/or `wifi_5g=1`, and install using an owner-authorized writable session:
+3. **Configure & install**: Copy `zvm.cfg.example`, choose `exposure=1`, `mfnr=1` or `wifi_5g=1` independently, and install using an owner-authorized writable session:
    ```sh
    python -B tools/install.py install --session-dir SESSION --toolkit-client CLIENT --config zvm.cfg
    ```
@@ -82,7 +88,7 @@ Before modifying the camera for the first time, use [zv-e10-toolkit](https://git
 
 ## Safety & Design
 
-- **Independent toggles (enabled by default)**: Both modules default to on after installation and can be toggled independently in `/setting/zvm/zvm.cfg` (`exposure=0/1`, `wifi_5g=0/1`).
+- Without a custom configuration, a fresh install enables Exposure and Wi-Fi and leaves MFNR off. The example configuration disables all three.
 - **Zero `/usr` or Backup writes**: Standard installation only writes under `/setting/zvm/` and appends one line to `/etc/ld.so.preload`—no `/usr` remounts, no system-library patching, and no Backup writes.
 - **Clean coexistence**: Uninstalling removes only this plugin’s dedicated preload line and leaves [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) untouched.
 

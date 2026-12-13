@@ -64,6 +64,8 @@ def main():
     if run(tool("nm"), "-u", out).strip():
         raise ValueError("Unresolved imports")
     data, init = check_elf(out)
+    if "R_ARM_" in run(tool("readelf"), "-Wr", out):
+        raise ValueError("Unexpected ARM relocation in preload")
     if len(data) >= 65536:
         raise ValueError("Preload exceeds the upload-file size limit")
     manifest = {"firmwares": ["30110_05.2025031501", "30110_06.2026060501"], "file": out.name,
