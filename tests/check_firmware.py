@@ -66,7 +66,13 @@ def check_exposure_nodes(caution, view):
 
     expected = {
         "cmnViewSettingNodesISOSensitivityTypeRK": 0x10A280C,
+        "cmnViewSettingNodesISOSensitivityType24": 0x109224C,
+        "cmnViewSettingNodesNumOfISOSensitivityType24": 0x10A469C,
+        "cmnViewSettingNodesISOAutoMinMaxType24": 0x10A3E18,
+        "cmnViewSettingNodesNumOfISOAutoMinMaxType24": 0x109E940,
+        "cmnViewSettingNodeISOSensitivityAUTO": 0x10FEC5C,
         "cmnViewSettingNodeISOSensitivityMultiFrameNoiseReduct": 0x10FEAB4,
+        "_ZTV31CmnViewSettingNodeISOAutoMinMax": 0xFB2D30,
         "_ZTV39CmnViewSettingNodeMultiFrameNoiseReduct": 0xFACB78,
         "_ZTV32CmnViewSettingNodeISOSensitivity": 0xFB2790,
         "cmnViewSettingNodeRootExposureCompensation": 0x10EA7D8,
@@ -103,6 +109,8 @@ def check_exposure_nodes(caution, view):
 
     counts = {
         "cmnViewSettingNodesNumOfISOSensitivityTypeRK": (0x1099B64, 34),
+        "cmnViewSettingNodesNumOfISOSensitivityType24": (0x10A469C, 30),
+        "cmnViewSettingNodesNumOfISOAutoMinMaxType24": (0x109E940, 28),
         "cmnViewSettingNodesNumOfMultiFrameNoiseReductDefault": (0x10A3F48, 40),
         "cmnViewSettingNodesNumOfSpotMeteringLinkDefault": (0x10A42D4, 2),
         "cmnViewSettingNodesNumOfAelWShutterDefault": (0x109838C, 3),
@@ -118,7 +126,59 @@ def check_exposure_nodes(caution, view):
         init = rel.get(table + 0xF8)
         if not init or init[0] != 2 or syms[init[1]][0] != "_ZN18CmnViewSettingNode4initEPPS_ii":
             raise ValueError("ISO/MFNR native init slot changed")
-    print("ISO TypeRK (34), MFNR (40), vtables and native init slots verified.")
+    for index in range(30):
+        entry = rel.get(0x109224C+4*index)
+        if not entry or entry[0] != 2 or not syms[entry[1]][0].startswith(
+                "cmnViewSettingNodeISOSensitivity"):
+            raise ValueError(f"ISO Type24 entry {index} is not a verified node")
+    for index, name in ((0, "cmnViewSettingNodeISOSensitivityMultiFrameNoiseReduct"),
+                        (1, "cmnViewSettingNodeISOSensitivityAUTO"),
+                        (29, "cmnViewSettingNodeISOSensitivity51200EXP")):
+        entry = rel[0x109224C+4*index]
+        if syms[entry[1]][0] != name:
+            raise ValueError(f"ISO Type24 entry {index} != {name}")
+    for index in range(28):
+        entry = rel.get(0x10A3E18+4*index)
+        if not entry or entry[0] != 2 or not syms[entry[1]][0].startswith(
+                "cmnViewSettingNodeISOAutoMinMaxIsoAutoMin"):
+            raise ValueError(f"ISO AutoMinMax Type24 entry {index} is not a verified node")
+    for index, name in ((0, "cmnViewSettingNodeISOAutoMinMaxIsoAutoMin100"),
+                        (27, "cmnViewSettingNodeISOAutoMinMaxIsoAutoMin51200")):
+        entry = rel[0x10A3E18+4*index]
+        if syms[entry[1]][0] != name:
+            raise ValueError(f"ISO AutoMinMax Type24 entry {index} != {name}")
+    for index in range(40):
+        entry = rel.get(0x109C3EC+4*index)
+        if not entry or entry[0] != 2 or not syms[entry[1]][0].startswith(
+                "cmnViewSettingNodeMultiFrameNoiseReduct"):
+            raise ValueError(f"MFNR default entry {index} is not a verified node")
+    for index, name in (
+        (0, "cmnViewSettingNodeMultiFrameNoiseReductMultiFrameNoiseReductAuto"),
+        (13, "cmnViewSettingNodeMultiFrameNoiseReductMultiFrameNoiseReduct409600"),
+        (39, "cmnViewSettingNodeMultiFrameNoiseReductMultiFrameNoiseReductNormal"),
+    ):
+        entry = rel[0x109C3EC+4*index]
+        if syms[entry[1]][0] != name:
+            raise ValueError(f"MFNR default entry {index} != {name}")
+    for slot, name, value in (
+        (0xFB27B8, "_ZN18CmnViewSettingNode17getSubItemByIndexEiPPS_", 0xB8E0CB),
+        (0xFB27BC, "_ZN18CmnViewSettingNode17getSubItemBySRNumEiPPS_", 0xB8E0D7),
+        (0xFB27C0, "_ZN18CmnViewSettingNode15getSelectedItemEPPS_", 0xB8E0E3),
+        (0xFB2D5C, "_ZN18CmnViewSettingNode17getSubItemBySRNumEiPPS_", 0xB8E0D7),
+    ):
+        entry = rel.get(slot)
+        if not entry or entry[0] != 2 or syms[entry[1]][0] != name or syms[entry[1]][1] != value:
+            raise ValueError(f"ISO vtable slot {slot:#x} changed")
+    for where, target, name in (
+        (0x106DA94, 0x10A3E18, "cmnViewSettingNodesISOAutoMinMaxType24"),
+        (0x108DF94, 0x109E940, "cmnViewSettingNodesNumOfISOAutoMinMaxType24"),
+    ):
+        entry = rel.get(where)
+        if (not entry or entry[0] not in (2, 21) or syms[entry[1]][0] != name or
+                syms[entry[1]][1] != target):
+            raise ValueError(f"ISO AutoMinMax case 0x58 slot {where:#x} changed")
+    print("ISO TypeRK (34)/Type24 (30), ISO AutoMinMax Type24 (28), MFNR (40),")
+    print("vtables, case 0x58 slots and native init slots verified.")
 
     # The derived AEL vtable still dispatches init through the shared base init.
     slot = rel.get(0xFB2C20+0x100)
@@ -189,6 +249,22 @@ def verify(path, allowed):
     return data
 
 
+def find_view6(*dirs):
+    for directory in dirs:
+        path = directory/"viewUnified6.so"
+        if path.is_file():
+            return path
+    for path in (
+        ROOT/"build/fixtures-203/viewUnified6.so",
+        ROOT/"build/fixtures/viewUnified6.so",
+        ROOT.parent.parent/"evidence/offline-analysis/zve10-mfnr-isoauto-20261214/viewUnified6-203.so",
+        ROOT.parent.parent/"environment/runtime/zve10-202-minss-re-20261206/viewUnified6.so",
+    ):
+        if path.is_file():
+            return path
+    raise FileNotFoundError("viewUnified6.so fixture not found")
+
+
 def check(fixtures, views, wlan, firmware="2.02"):
     for name, directory, checksum in (
         ("viewUnified2.so", views, RUNTIME_FILES["/usr/lib/viewUnified2.so"]),
@@ -200,6 +276,50 @@ def check(fixtures, views, wlan, firmware="2.02"):
         ("libWlanResource.so", wlan, RUNTIME_FILES["/usr/lib/libWlanResource.so"]),
     ):
         verify(directory/name, {checksum})
+    view6 = verify(find_view6(fixtures, views, wlan, ROOT/"build/fixtures-203"),
+                   {"e6459c22859d8978195baa1ef2e93ad6d5f4fcb3dd89c2c2f02c325b46616090"})
+    assert len(view6) == 589336
+    assert view6[0x19FA8:0x19FB0] == bytes.fromhex("01 21 c4 f8 88 51 07 f1")
+    assert view6[0x1975C:0x1975E] == bytes.fromhex("01 21")
+    assert view6[0x19FC2:0x19FD2] == bytes.fromhex(
+        "98 47 38 69 00 28 59 d0 03 68 d3 f8 ac 30 98 47")
+    view4 = (views/"viewUnified4.so").read_bytes()
+    for offset, signature in (
+        (0x25023e, "98 47 d6 f8 c4 02 4f f0 ff 33 bb 60 7b 60 22 f6"),
+        (0x250770, "98 47 78 69 03 68 d3 f8 ac 30 98 47 00 28 57 d0"),
+        (0x2509aa, "98 47 f8 68 03 68 d3 f8 ac 30 98 47 f0 b1 f8 68"),
+        (0x250a88, "98 47 f8 69 03 68 d3 f8 ac 30 98 47 00 28 59 d0"),
+        (0x250bb0, "98 47 d4 f8 bc 81 4f f0 ff 33 fb 60 b8 f1 01 0f"),
+        (0x250cd0, "98 47 f8 68 02 21 07 f1 08 02 03 68 5b 6a 98 47"),
+        (0x250ebc, "98 47 78 69 00 28 45 d0 03 68 01 21 07 f1 10 02"),
+        (0x250f74, "98 47 78 69 00 28 43 d0 03 68 01 21 07 f1 10 02"),
+        (0x251100, "98 47 78 69 00 28 36 d0 03 68 01 21 07 f1 10 02"),
+        (0x25119e, "98 47 f8 69 3c 61 0f 21 fc 60 07 f1 10 02 03 68"),
+        (0x2513bc, "98 47 d4 f8 bc 31 02 2b 3f d8 94 f8 5e 31 23 b1"),
+        (0x251da0, "98 47 78 69 00 28 42 d0 03 68 01 21 07 f1 10 02"),
+        (0x251e7e, "98 47 78 69 00 28 57 d0 03 68 01 21 07 f1 10 02"),
+        (0x251f94, "98 47 78 68 03 68 d3 f8 ac 30 98 47 60 b1 78 68"),
+        (0x252156, "98 47 f8 68 10 b3 03 68 d3 f8 b8 30 98 47 f8 68"),
+        (0x252630, "98 47 78 68 c0 b1 03 68 39 46 9b 6a 98 47 38 68"),
+        (0x252840, "98 47 78 6b 00 28 00 f0 da 80 03 68 01 21 07 f1"),
+    ):
+        if view4[offset:offset+16] != bytes.fromhex(signature):
+            raise ValueError(f"viewUnified4 ISO anchor {offset:#x} changed")
+    view2 = (views/"viewUnified2.so").read_bytes()
+    for offset, signature in (
+        (0x6a3efa, "98 47 b8 68"),
+        (0x870fa8, "98 47 fb 68"),
+        (0x870a76, "98 47 78 68"),
+    ):
+        if view2[offset:offset+4] != bytes.fromhex(signature):
+            raise ValueError(f"viewUnified2 ISO utility {offset:#x} changed")
+    assert view4[0x25129e:0x2512a2] == bytes.fromhex("98 47 38 69")
+    for offset, signature in (
+        (0x2518d4, "98 47 78 69 07 f1 10 01 03 68 9b 6a 98 47 38 69"),
+        (0x251a62, "98 47 38 69 07 f1 14 01 03 68 1b 69 98 47 00 28"),
+    ):
+        if view4[offset:offset+16] != bytes.fromhex(signature):
+            raise ValueError(f"viewUnified4 ISO index anchor {offset:#x} changed")
     caution = verify(fixtures/"CautionConfig.so", {FACTORY, LEGACY})
     init = caution[0xB8E83C:0xB8E848]
     assert init == bytes.fromhex("2d e9 f0 4f 87 b0 00 af 99 46 00 23")
@@ -250,6 +370,7 @@ def check(fixtures, views, wlan, firmware="2.02"):
     assert obj[0x140FB8:0x140FC0] == bytes.fromhex("80 b5 00 af ff f7 c0 ff")
     check_exposure_nodes(caution, view)
     print("Min SS constructor, base virtual slots, menu init call and static five-row candidate verified.")
+    print("viewUnified4/viewUnified6 ISO Auto anchors and Type24 ISO/AutoMinMax tables verified.")
     print("Firmware SHA-256, patch sites and PLT links verified.")
 
 

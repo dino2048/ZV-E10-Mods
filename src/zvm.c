@@ -986,9 +986,140 @@ static int expand_tab1(struct Node *owner)
     return 1;
 }
 
-/* Private list: the stock ISO arrays are shared by several menus. */
-static struct Node *iso_list[ISO_RK_COUNT + 1];
+/* Hardcoded rootISO->getSubItemBySRNum(1) anchors that treat the first
+   selectable ISO child as the ISO AUTO container.  The viewUnified4 entries
+   are the view+0x2c0 anchors in ViewIsoSensitivity; the viewUnified6 entry is
+   the viewISORange options builder.  Match 16 bytes at the call site instead
+   of scanning /proc/self/maps or touching syscalls in this hot path. */
+#define ANCHOR_SIG_SIZE 16
+static const u8 iso_anchor_sites[][ANCHOR_SIG_SIZE] = {
+    /* viewUnified4.so ViewIsoSensitivity root->getSubItemBySRNum(1) anchors. */
+    {0x98,0x47,0xd6,0xf8,0xc4,0x02,0x4f,0xf0,0xff,0x33,0xbb,0x60,0x7b,0x60,0x22,0xf6}, /* 0x25023e */
+    {0x98,0x47,0x78,0x69,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47,0x00,0x28,0x57,0xd0}, /* 0x250770 */
+    {0x98,0x47,0xf8,0x68,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47,0xf0,0xb1,0xf8,0x68}, /* 0x2509aa */
+    {0x98,0x47,0xf8,0x69,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47,0x00,0x28,0x59,0xd0}, /* 0x250a88 */
+    {0x98,0x47,0xd4,0xf8,0xbc,0x81,0x4f,0xf0,0xff,0x33,0xfb,0x60,0xb8,0xf1,0x01,0x0f}, /* 0x250bb0 */
+    {0x98,0x47,0xf8,0x68,0x02,0x21,0x07,0xf1,0x08,0x02,0x03,0x68,0x5b,0x6a,0x98,0x47}, /* 0x250cd0 */
+    {0x98,0x47,0x78,0x69,0x00,0x28,0x45,0xd0,0x03,0x68,0x01,0x21,0x07,0xf1,0x10,0x02}, /* 0x250ebc */
+    {0x98,0x47,0x78,0x69,0x00,0x28,0x43,0xd0,0x03,0x68,0x01,0x21,0x07,0xf1,0x10,0x02}, /* 0x250f74 */
+    {0x98,0x47,0x78,0x69,0x00,0x28,0x36,0xd0,0x03,0x68,0x01,0x21,0x07,0xf1,0x10,0x02}, /* 0x251100 */
+    {0x98,0x47,0xf8,0x69,0x3c,0x61,0x0f,0x21,0xfc,0x60,0x07,0xf1,0x10,0x02,0x03,0x68}, /* 0x25119e */
+    {0x98,0x47,0xd4,0xf8,0xbc,0x31,0x02,0x2b,0x3f,0xd8,0x94,0xf8,0x5e,0x31,0x23,0xb1}, /* 0x2513bc */
+    {0x98,0x47,0x78,0x69,0x00,0x28,0x42,0xd0,0x03,0x68,0x01,0x21,0x07,0xf1,0x10,0x02}, /* 0x251da0 */
+    {0x98,0x47,0x78,0x69,0x00,0x28,0x57,0xd0,0x03,0x68,0x01,0x21,0x07,0xf1,0x10,0x02}, /* 0x251e7e */
+    {0x98,0x47,0x78,0x68,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47,0x60,0xb1,0x78,0x68}, /* 0x251f94 */
+    {0x98,0x47,0xf8,0x68,0x10,0xb3,0x03,0x68,0xd3,0xf8,0xb8,0x30,0x98,0x47,0xf8,0x68}, /* 0x252156 */
+    {0x98,0x47,0x78,0x68,0xc0,0xb1,0x03,0x68,0x39,0x46,0x9b,0x6a,0x98,0x47,0x38,0x68}, /* 0x252630 */
+    {0x98,0x47,0x78,0x6b,0x00,0x28,0x00,0xf0,0xda,0x80,0x03,0x68,0x01,0x21,0x07,0xf1}, /* 0x252840 */
+    /* viewUnified6.so viewISORange options builder at VMA 0x19FC2. */
+    {0x98,0x47,0x38,0x69,0x00,0x28,0x59,0xd0,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47},
+    /* Real-hardware captured ViewIsoSensitivity hardcoded srnum==1 sites. */
+    {0x98,0x47,0x3b,0x6b,0x00,0x2b,0x00,0xf0,0xd0,0x80,0x95,0xf8,0x9c,0x31,0x2b,0xb1}, /* 0x252854 */
+    {0x98,0x47,0x38,0x69,0x00,0x28,0x4e,0xd0,0x03,0x68,0x07,0xf1,0x08,0x01,0x5b,0x69}, /* 0x251e90 */
+    {0x98,0x47,0x38,0x6b,0x4f,0xf0,0xff,0x33,0x3b,0x62,0x0f,0x21,0x07,0xf1,0x20,0x02}, /* 0x2528ce */
+};
+/* Adjacent ViewIsoSensitivity call sites using getSubItemByIndex(1). */
+static const u8 iso_index_anchor_sites[][ANCHOR_SIG_SIZE] = {
+    {0x98,0x47,0x78,0x69,0x07,0xf1,0x10,0x01,0x03,0x68,0x9b,0x6a,0x98,0x47,0x38,0x69}, /* 0x2518d4 */
+    {0x98,0x47,0x38,0x69,0x07,0xf1,0x14,0x01,0x03,0x68,0x1b,0x69,0x98,0x47,0x00,0x28}, /* 0x251a62 */
+};
+typedef i32 (*SrNumFn)(struct Node *, i32, struct Node **);
 static u32 mfnr_done, mfnr_lock, mfnr_ready;
+static u32 srnum_hook_done, srnum_hook_failed;
+
+static int find_iso_auto(const struct Node *iso, struct Node **out)
+{
+    if (!iso->children || iso->count != ISO_TYPE24_COUNT)
+        return 0;
+    for (i32 i = 0; i < iso->count; i++) {
+        struct Node *child = iso->children[i];
+        if (child && (u32)child->vtable == caution_base + ISO_AUTO_VTABLE) {
+            if (out)
+                *out = child;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int match_anchor(u32 lr, const u8 *table, u32 entries)
+{
+    u32 site = lr & ~1u;
+    u32 offset = site & (PAGE_SIZE - 1);
+    if (offset < 2 || offset > PAGE_SIZE - (ANCHOR_SIG_SIZE - 2))
+        return 0;
+    const u8 *start = (const u8 *)(site - 2);
+    for (u32 i = 0; i < entries; i++)
+        if (equal(start, table + i*ANCHOR_SIG_SIZE, ANCHOR_SIG_SIZE))
+            return 1;
+    return 0;
+}
+
+static i32 iso_srnum_hook(struct Node *self, i32 srnum, struct Node **out)
+{
+    u32 lr = (u32)__builtin_return_address(0);
+    if (srnum == 1 && self &&
+        (u32)self->vtable == caution_base + ISO_VTABLE &&
+        self->count == ISO_TYPE24_COUNT &&
+        match_anchor(lr, (const u8 *)iso_anchor_sites,
+                     sizeof(iso_anchor_sites)/sizeof(iso_anchor_sites[0])) &&
+        find_iso_auto(self, out))
+        return 1;
+    SrNumFn original = (SrNumFn)(caution_base + ISO_SRNUM_WRAPPER);
+    return original(self, srnum, out);
+}
+
+static i32 iso_index_hook(struct Node *self, i32 index, struct Node **out)
+{
+    u32 lr = (u32)__builtin_return_address(0);
+    if (index == 1 && self &&
+        (u32)self->vtable == caution_base + ISO_VTABLE &&
+        self->count == ISO_TYPE24_COUNT &&
+        match_anchor(lr, (const u8 *)iso_index_anchor_sites,
+                     sizeof(iso_index_anchor_sites)/sizeof(iso_index_anchor_sites[0])) &&
+        find_iso_auto(self, out))
+        return 1;
+    SrNumFn original = (SrNumFn)(caution_base + ISO_SUBITEM_WRAPPER);
+    return original(self, index, out);
+}
+
+static void install_iso_srnum_hook(void)
+{
+    if (srnum_hook_done || srnum_hook_failed)
+        return;
+    u32 *slot = (u32 *)(caution_base + ISO_VTABLE + ISO_SRNUM_SLOT);
+    u32 *index_slot = slot - 1;
+    u32 expected = caution_base + ISO_SRNUM_WRAPPER;
+    u32 expected_index = caution_base + ISO_SUBITEM_WRAPPER;
+    if (index_slot[0] != expected_index || slot[0] != expected ||
+        slot[1] != caution_base + ISO_SELECTED_WRAPPER) {
+        if (index_slot[0] == (u32)&iso_index_hook &&
+            slot[0] == (u32)&iso_srnum_hook)
+            srnum_hook_done = 1;
+        else {
+            srnum_hook_failed = 1;
+            log_line("mfnr: ISO SRNum hook gate failed\n");
+        }
+        return;
+    }
+    if (!__atomic_compare_exchange_n(index_slot, &expected_index, (u32)&iso_index_hook, 0,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        srnum_hook_failed = 1;
+        log_line("mfnr: ISO SRNum hook gate failed\n");
+        return;
+    }
+    if (!__atomic_compare_exchange_n(slot, &expected, (u32)&iso_srnum_hook, 0,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        u32 current = (u32)&iso_index_hook;
+        __atomic_compare_exchange_n(index_slot, &current,
+                                    caution_base + ISO_SUBITEM_WRAPPER, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        srnum_hook_failed = 1;
+        log_line("mfnr: ISO SRNum hook gate failed\n");
+        return;
+    }
+    srnum_hook_done = 1;
+}
 
 static void prepare_mfnr(struct Node *iso, int initializing)
 {
@@ -997,30 +1128,30 @@ static void prepare_mfnr(struct Node *iso, int initializing)
         return;
     while (__atomic_exchange_n(&mfnr_lock, 1, __ATOMIC_ACQUIRE)) {}
     struct Node *nr = (void *)(caution_base + MFNR_NODE);
+    struct Node **type24 = (void *)(caution_base + ISO_TYPE24_TABLE);
     i32 n = iso->count;
     struct Node **old = iso->children;
-    if (__atomic_load_n(&mfnr_done, __ATOMIC_RELAXED) || !nr->children || n != ISO_RK_COUNT ||
+    if (__atomic_load_n(&mfnr_done, __ATOMIC_RELAXED) || !nr->children ||
         (!initializing && iso->depth > 0) ||
         (u32)iso->vtable != caution_base + ISO_VTABLE ||
         (u32)nr->vtable != caution_base + MFNR_VTABLE || nr->count != 40 ||
-        (u32)old != caution_base + ISO_RK_TABLE)
+        *(const u32 *)(caution_base + ISO_TYPE24_COUNT_VA) != ISO_TYPE24_COUNT ||
+        (u32)type24[0] != caution_base + MFNR_NODE ||
+        (u32)type24[1] != caution_base + ISO_AUTO_NODE)
         goto out;
-    for (i32 i = 0; i < n; i++) {
-        if (!old[i])
-            goto out;
-        if (old[i] == nr)
-            goto done;
+    if (n == ISO_TYPE24_COUNT && old == type24) {
+        /* Native Type24 list already selected. */
+    } else if (n == ISO_RK_COUNT && (u32)old == caution_base + ISO_RK_TABLE) {
+        nr->parent = iso;
+        nr->state = 1;
+        nr->order = nr->serial = -1;
+        iso->children = type24;
+        iso->count = ISO_TYPE24_COUNT;
+    } else {
+        goto out;
     }
-    iso_list[0] = nr;
-    for (i32 i = 0; i < n; i++)
-        iso_list[i+1] = old[i];
-    nr->parent = iso;
-    nr->state = 1;
-    nr->order = nr->serial = -1;
-    iso->children = iso_list;
-    iso->count = n + 1;
-done:
     __atomic_store_n(&mfnr_done, 1, __ATOMIC_RELEASE);
+    install_iso_srnum_hook();
 out:
     __atomic_store_n(&mfnr_lock, 0, __ATOMIC_RELEASE);
 }
@@ -1125,7 +1256,7 @@ static void try_install(struct Modules m)
             u8 resident;
             mfnr_ready = config.mfnr &&
                 m.caution_data.base == caution_base + 0xf97000u &&
-                m.caution_data.end >= caution_base + ISO_RK_TABLE + ISO_RK_COUNT * 4 &&
+                m.caution_data.end >= caution_base + ISO_TYPE24_COUNT_VA + 4 &&
                 !CALL(219, (caution_base + MFNR_NODE) & ~(PAGE_SIZE-1), PAGE_SIZE, &resident);
             native_init = (InitFn)((h.island + 8) | 1);
             if (!enable_hook(h)) {

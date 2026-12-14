@@ -30,6 +30,16 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 #define ISO_RK_TABLE 0x10a280cu
 #define ISO_RK_COUNT 34
 #define ISO_VTABLE 0xfb2798u
+/* Native Type24 ISO list (MFNR at index 0, ISO AUTO at index 1). */
+#define ISO_TYPE24_TABLE 0x109224cu
+#define ISO_TYPE24_COUNT 30
+#define ISO_TYPE24_COUNT_VA 0x10a469cu
+#define ISO_AUTO_NODE 0x10fec5cu
+#define ISO_AUTO_VTABLE 0xfb2d38u
+#define ISO_SRNUM_SLOT 0x24u
+#define ISO_SRNUM_WRAPPER 0xb8e0d7u
+#define ISO_SUBITEM_WRAPPER 0xb8e0cbu
+#define ISO_SELECTED_WRAPPER 0xb8e0e3u
 #define MFNR_NODE 0x10feab4u
 #define MFNR_VTABLE 0xfacb80u
 #define ISO_NODE 0x10e7d54u

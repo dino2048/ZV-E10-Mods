@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from build import check_elf, run, tool
 
 PRELOAD, CAUTION, BACKUP, OBJ = 0x20000000, 0x30000000, 0x41000000, 0x50000000
-VIEW, WLAN = 0x53000000, 0x55000000
+VIEW, WLAN, VIEW6, VIEW4 = 0x53000000, 0x55000000, 0x57000000, 0x59000000
 STACK = 0x70010000
 RETURN = 0x70000000
 SCRATCH = 0x70020000
@@ -30,6 +30,26 @@ FACE, STEP, SPOT, AEL, STD = (CAUTION+n for n in
     (0x10EA328, 0x10EC0B0, 0x10E8E10, 0x10EB110, 0x10EA8C8))
 AEL_VT = CAUTION+0xFB2C28
 SPOT_PROPS, AEL_PROPS, STD_PROPS = (CAUTION+n for n in (0x10F069C, 0x110B574, 0x11275A4))
+ISO_VT = CAUTION+0xFB2798
+MFNR_VT = CAUTION+0xFACB80
+ISO_AUTO_VT = CAUTION+0xFB2D38
+ISO_RK_TABLE = CAUTION+0x10A280C
+ISO_TYPE24_TABLE = CAUTION+0x109224C
+ISO_TYPE24_COUNT_VA = CAUTION+0x10A469C
+ISO_AUTO_NODE = CAUTION+0x10FEC5C
+MFNR_OBJ = CAUTION+0x10FEAB4
+ISO_SRNUM_WRAPPER = CAUTION+0xB8E0D7
+ISO_SUBITEM_WRAPPER = CAUTION+0xB8E0CB
+ISO_SELECTED_WRAPPER = CAUTION+0xB8E0E3
+ISO_GETID_SRNUM = CAUTION+0xB8E1A9
+ISO_ANCHORS_V4 = (0x25023e, 0x250770, 0x2509aa, 0x250a88, 0x250bb0,
+                  0x250cd0, 0x250ebc, 0x250f74, 0x251100, 0x25119e,
+                  0x2513bc, 0x251da0, 0x251e7e, 0x251f94, 0x252156,
+                  0x252630, 0x252840)
+ISO_INDEX_ANCHORS_V4 = (0x2518d4, 0x251a62)
+ISO_GENERIC_V2 = (0x6a3efa, 0x870fa8, 0x870a76)
+ISO_GENERIC_V4 = (0x25129e,)
+VIEW6_FILE = None
 TAB1, PAGE6, FLASH, P6ROWS = VIEW+0xC2AD78, VIEW+0xDB1DF8, VIEW+0xDB036C, VIEW+0xC2B644
 TAB1_NODES = (0xDB02A4, 0xDB02CC, 0xDB02F4, 0xDB1328, 0xDB0344, 0xDB1DF8,
               0xDB036C, 0xDB26B8, 0xDB0C0C, 0xDB5698, 0xDB3768)
@@ -81,6 +101,8 @@ class Replay:
         backup = load(u, BACKUP, (FIXTURES / "libbackup.so").read_bytes())
         obj = load(u, OBJ, (MINSS / "libObj.so").read_bytes())
         view = load(u, VIEW, (VIEWS / "viewUnified2.so").read_bytes())
+        load(u, VIEW6, VIEW6_FILE.read_bytes())
+        load(u, VIEW4, (VIEWS / "viewUnified4.so").read_bytes())
         load(u, WLAN, (FIXTURES / "libWlanResource.so").read_bytes())
         self.maps = b"".join(f"{base:08x}-{(base+size+4095)&~4095:08x} r-xp 00000000 00:01 5 /usr/lib/{name}\n".encode()
                              for base, size, name in ((CAUTION,caution,"CautionConfig.so"),
@@ -350,18 +372,109 @@ def prepare_my_menu_scan(arm, owner):
 
 def mfnr_tree(arm):
     prepare_exposure_tree(arm)
-    nr, table = CAUTION+0x10FEAB4, CAUTION+0x10A280C
-    opts = SCRATCH+0x5000
-    for vt in (CAUTION+0xFB2798, CAUTION+0xFACB80):
+    for vt in (ISO_VT, MFNR_VT, ISO_AUTO_VT):
         arm.u.mem_write(vt, bytes(arm.u.mem_read(BASE_VT, 0x100)))
-    arm.put(ISO, CAUTION+0xFB2798, table, 34)
-    arm.put(nr, CAUTION+0xFACB80, opts, 40, 0x7000)
-    leaves = [SCRATCH+0x6000+40*i for i in range(74)]
-    for i, node in enumerate(leaves):
-        arm.put(node, BASE_VT, 0, 0, 0x8000+i)
-    arm.put(opts, *leaves[:40])
-    arm.put(table, *leaves[40:])
-    return nr, table, leaves
+    for slot, target in ((0x20, 0xB8E0CB), (0x24, 0xB8E0D7),
+                         (0x28, 0xB8E0E3), (0x38, 0xB8E1A9)):
+        arm.put(ISO_VT+slot, CAUTION+target)
+    opts = SCRATCH+0x5000
+    auto_opts = SCRATCH+0x5100
+    mf_leaves = [SCRATCH+0x6000+40*i for i in range(40)]
+    auto_leaves = [SCRATCH+0x7000+40*i for i in range(28)]
+    iso_leaves = [SCRATCH+0x7800+40*i for i in range(28)]
+    rk_leaves = [SCRATCH+0xB000+40*i for i in range(33)]
+    for i, node in enumerate(mf_leaves):
+        arm.put(node, BASE_VT, 0, 0, 0x1000+i)
+    for i, node in enumerate(auto_leaves):
+        arm.put(node, BASE_VT, 0, 0, 0x1100+i)
+    for i, node in enumerate(iso_leaves):
+        arm.put(node, BASE_VT, 0, 0, 0x1200+i)
+    for i, node in enumerate(rk_leaves):
+        arm.put(node, BASE_VT, 0, 0, 0x1300+i)
+    arm.put(opts, *mf_leaves)
+    arm.put(auto_opts, *auto_leaves)
+    arm.put(MFNR_OBJ, MFNR_VT, opts, 40, 0x7000)
+    arm.put(ISO_AUTO_NODE, ISO_AUTO_VT, auto_opts, 28, 0x7100)
+    arm.put(ISO_TYPE24_TABLE, MFNR_OBJ, ISO_AUTO_NODE, *iso_leaves)
+    arm.put(ISO_RK_TABLE, ISO_AUTO_NODE, *rk_leaves)
+    arm.put(ISO_TYPE24_COUNT_VA, 30)
+    arm.put(CAUTION+0x1099B64, 34)
+    arm.put(ISO, ISO_VT, ISO_RK_TABLE, 34)
+    return {"nr": MFNR_OBJ, "type24": ISO_TYPE24_TABLE, "auto": ISO_AUTO_NODE,
+            "rk": ISO_RK_TABLE, "opts": opts, "auto_opts": auto_opts,
+            "mf_leaves": mf_leaves, "auto_leaves": auto_leaves,
+            "iso_leaves": iso_leaves, "rk_leaves": rk_leaves}
+
+
+def make_clone_node(arm, tree):
+    """Build the runtime clone shape: same ISO vtable/count, private children array."""
+    clone, children = SCRATCH+0x4000, SCRATCH+0x4050
+    arm.put(children, tree["nr"], tree["auto"], *tree["iso_leaves"])
+    arm.put(clone, ISO_VT, children, 30, 0x6000, 0, 0, 0xffffffff, 0, 0, 1)
+    assert children != tree["type24"]
+    return clone, children
+
+
+def call_iso_hook(arm, lr, self_node, srnum=1, out=None, entry="iso_srnum_hook"):
+    """Call an ISO hook with the supplied Thumb return address (raw LR)."""
+    u = arm.u
+    if out is None:
+        out = SCRATCH+0xF000
+    save = {r: u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1,
+                                        UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                        UC_ARM_REG_SP, UC_ARM_REG_LR)}
+    u.reg_write(UC_ARM_REG_SP, STACK)
+    u.reg_write(UC_ARM_REG_LR, lr)
+    u.reg_write(UC_ARM_REG_R0, self_node)
+    u.reg_write(UC_ARM_REG_R1, srnum)
+    u.reg_write(UC_ARM_REG_R2, out)
+    target = lr & ~1
+    stopped = []
+
+    def stop(u, address, size, _):
+        if address == target:
+            stopped.append(True)
+            u.emu_stop()
+
+    hook = u.hook_add(UC_HOOK_CODE, stop, begin=target, end=target)
+    try:
+        u.emu_start(arm.symbols[entry], 0, count=1000000)
+        result = u.reg_read(UC_ARM_REG_R0)
+    finally:
+        u.hook_del(hook)
+        for r, value in save.items():
+            u.reg_write(r, value)
+    assert stopped, f"hook did not return to {target:#x}"
+    return result
+
+
+def view_isorange_lookup(arm, root):
+    """Execute the verified viewISORange prefix through its BLX at 0x19FC2."""
+    u = arm.u
+    view, sp = SCRATCH+0xE000, STACK-0x400
+    arm.put(view+0x158, root)
+    saved = {r: u.reg_read(r) for r in (UC_ARM_REG_R4, UC_ARM_REG_R5,
+                                         UC_ARM_REG_R7, UC_ARM_REG_SP, UC_ARM_REG_LR)}
+    u.reg_write(UC_ARM_REG_R4, view)
+    u.reg_write(UC_ARM_REG_R7, sp)
+    u.reg_write(UC_ARM_REG_SP, sp)
+    u.reg_write(UC_ARM_REG_LR, RETURN|1)
+    stopped = []
+
+    def stop(u, address, size, _):
+        if address == VIEW6+0x19FC4:
+            stopped.append(True)
+            u.emu_stop()
+
+    hook = u.hook_add(UC_HOOK_CODE, stop, begin=VIEW6+0x19FC4, end=VIEW6+0x19FC4)
+    try:
+        u.emu_start((VIEW6+0x19FA4)|1, 0, count=10000)
+    finally:
+        u.hook_del(hook)
+        for r, value in saved.items():
+            u.reg_write(r, value)
+    assert stopped, "viewISORange did not reach 0x19FC4"
+    return arm.word(sp+16)
 
 
 class Prototype(unittest.TestCase):
@@ -369,23 +482,85 @@ class Prototype(unittest.TestCase):
         for exposure in (0, 1):
             arm = Replay(config=f"mfnr=1\nexposure={exposure}\n".encode())
             arm.call(arm.init)
-            nr, table, leaves = mfnr_tree(arm)
+            tree = mfnr_tree(arm)
             self.assertEqual(arm.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
-            children = arm.word(ISO+4)
-            self.assertEqual(arm.word(ISO+8), 35)
-            self.assertEqual([arm.word(children+4*i) for i in range(35)], [nr]+leaves[40:])
-            self.assertEqual(arm.word(table), leaves[40])
-            self.assertEqual(arm.word(nr+16), ISO)
-            for i, node in enumerate(leaves[:40]):
-                self.assertEqual(arm.word(node+16), nr)
+            self.assertEqual(arm.word(ISO+4), tree["type24"])
+            self.assertEqual(arm.word(ISO+8), 30)
+            self.assertEqual(struct.unpack("<30I", arm.u.mem_read(tree["type24"], 120)),
+                             (tree["nr"], tree["auto"], *tree["iso_leaves"]))
+            for i, node in enumerate((tree["nr"], tree["auto"], *tree["iso_leaves"])):
+                self.assertEqual(arm.word(node+16), ISO)
+                self.assertEqual(arm.word(node+28), i+1)
                 self.assertEqual(arm.word(node+32), i+1)
-            self.assertEqual(arm.word(nr+32), 1)
-            self.assertEqual(arm.word(leaves[40]+32), 2)
+            for i, node in enumerate(tree["mf_leaves"]):
+                self.assertEqual(arm.word(node+16), tree["nr"])
+                self.assertEqual(arm.word(node+32), i+1)
+            self.assertEqual(arm.word(tree["nr"]+8), 40)
+            self.assertEqual(arm.word(tree["auto"]+8), 28)
+            self.assertEqual(struct.unpack("<28I", arm.u.mem_read(tree["auto_opts"], 112)),
+                             tuple(tree["auto_leaves"]))
+            self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+            self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
+            before = len(arm.requests)
+            self.assertEqual(view_isorange_lookup(arm, ISO), tree["auto"])
+            self.assertEqual(len(arm.requests), before)
+            out = SCRATCH+0xDF00
+            arm.put(out, 0)
+            before = len(arm.requests)
+            self.assertEqual(arm.call(arm.symbols["iso_srnum_hook"], ISO, 1, out), 1)
+            self.assertEqual(arm.word(out), tree["nr"])
+            self.assertEqual(len(arm.requests), before)
             arm.call(arm.symbols["zvm_worker"])
-            self.assertEqual(arm.word(ISO+8), 35)
+            self.assertEqual(arm.word(ISO+4), tree["type24"])
+            self.assertEqual(arm.word(ISO+8), 30)
+
+    def test_mfnr_clone_anchor_whitelist(self):
+        arm = Replay(config=b"mfnr=1\n")
+        arm.call(arm.init)
+        tree = mfnr_tree(arm)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
+        clone, children = make_clone_node(arm, tree)
+        self.assertEqual(arm.word(clone), ISO_VT)
+        self.assertEqual(arm.word(clone+8), 30)
+        self.assertEqual(arm.word(clone+4), children)
+        self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+        self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
+        out = SCRATCH+0xF000
+        before = len(arm.requests)
+        for offset in ISO_ANCHORS_V4:
+            with self.subTest(module="viewUnified4", offset=hex(offset)):
+                arm.put(out, 0)
+                lr = (VIEW4+offset+2) | 1
+                self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
+                self.assertEqual(arm.word(out), tree["auto"])
+        for offset in ISO_INDEX_ANCHORS_V4:
+            with self.subTest(module="viewUnified4-index", offset=hex(offset)):
+                arm.put(out, 0)
+                lr = (VIEW4+offset+2) | 1
+                self.assertEqual(call_iso_hook(arm, lr, clone, 1, out,
+                                               entry="iso_index_hook"), 1)
+                self.assertEqual(arm.word(out), tree["auto"])
+        with self.subTest(module="viewUnified6"):
+            arm.put(out, 0)
+            lr = (VIEW6+0x19FC2+2) | 1
+            self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
+            self.assertEqual(arm.word(out), tree["auto"])
+        for module, base, sites in (("viewUnified2", VIEW, ISO_GENERIC_V2),
+                                    ("viewUnified4", VIEW4, ISO_GENERIC_V4)):
+            for offset in sites:
+                with self.subTest(module=module, offset=hex(offset)):
+                    arm.put(out, 0)
+                    lr = (base+offset+2) | 1
+                    self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
+                    self.assertEqual(arm.word(out), tree["nr"])
+        self.assertEqual(len(arm.requests), before)
+        self.assertEqual(view_isorange_lookup(arm, clone), tree["auto"])
+        self.assertEqual(len(arm.requests), before)
 
     def test_mfnr_worker_and_gates(self):
-        for case in ("worker", "disabled", "iso", "nr", "count", "original", "existing", "late", "table", "missing", "version"):
+        cases = ("worker", "disabled", "iso", "nr", "count", "original", "existing",
+                 "late", "table", "missing", "version", "type_count", "type_auto")
+        for case in cases:
             with self.subTest(case=case):
                 arm = Replay(config=b"mfnr=0\n" if case == "disabled" else b"mfnr=1\n")
                 if case == "version":
@@ -395,21 +570,44 @@ class Prototype(unittest.TestCase):
                 if case == "original":
                     arm.u.mem_write(CAUTION+INIT+11, b"\x24")
                 arm.call(arm.init)
-                nr, table, _ = mfnr_tree(arm)
+                tree = mfnr_tree(arm)
                 if case == "iso": arm.put(ISO, BASE_VT)
-                if case == "nr": arm.put(nr, BASE_VT)
+                if case == "nr": arm.put(tree["nr"], BASE_VT)
                 if case == "table":
-                    arm.put(ISO+4, table+4)
-                if case == "count": arm.put(nr+8, 39)
-                if case == "existing": arm.put(table, nr)
+                    arm.put(ISO+4, tree["rk"]+4)
+                if case == "count": arm.put(tree["nr"]+8, 39)
+                if case == "existing": arm.put(ISO+4, tree["type24"], 30)
                 if case == "late": arm.put(ISO+20, 4)
+                if case == "type_count": arm.put(ISO_TYPE24_COUNT_VA, 29)
+                if case == "type_auto": arm.put(tree["type24"]+4, 0)
                 arm.call(arm.symbols["zvm_worker"])
-                if case == "worker":
-                    self.assertEqual(arm.word(arm.word(ISO+4)), nr)
-                    self.assertEqual(arm.word(ISO+8), 35)
+                if case in ("worker", "existing"):
+                    self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)),
+                                     (tree["type24"], 30))
+                    self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+                    self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
                 else:
-                    expected = table+4 if case == "table" else table
+                    expected = tree["rk"]+4 if case == "table" else tree["rk"]
                     self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)), (expected, 34))
+                    self.assertEqual(arm.word(ISO_VT+0x20), ISO_SUBITEM_WRAPPER)
+                    self.assertEqual(arm.word(ISO_VT+0x24), ISO_SRNUM_WRAPPER)
+
+    def test_mfnr_disabled_keeps_native_typerk(self):
+        arm = Replay(config=b"mfnr=0\n")
+        arm.call(arm.init)
+        tree = mfnr_tree(arm)
+        self.assertEqual(arm.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
+        self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)), (tree["rk"], 34))
+        self.assertEqual(struct.unpack("<34I", arm.u.mem_read(tree["rk"], 136)),
+                         (tree["auto"], *tree["rk_leaves"]))
+        self.assertEqual(arm.word(tree["auto"]+16), ISO)
+        self.assertEqual(arm.word(tree["auto"]+28), 1)
+        self.assertEqual(arm.word(tree["auto"]+32), 1)
+        self.assertEqual(arm.word(ISO_VT+0x20), ISO_SUBITEM_WRAPPER)
+        self.assertEqual(arm.word(ISO_VT+0x24), ISO_SRNUM_WRAPPER)
+        before = len(arm.requests)
+        self.assertEqual(view_isorange_lookup(arm, ISO), tree["auto"])
+        self.assertEqual(len(arm.requests), before)
 
     def test_my_menu_add_item_restores_valid_position_or_falls_back(self):
         for exposure, late, island_mode in ((0, False, "normal"), (1, False, "normal"),
@@ -963,6 +1161,22 @@ class Prototype(unittest.TestCase):
 
 
 
+def find_view6(*dirs):
+    for directory in dirs:
+        path = directory/"viewUnified6.so"
+        if path.is_file():
+            return path
+    for path in (
+        ROOT/"build/fixtures-203/viewUnified6.so",
+        ROOT/"build/fixtures/viewUnified6.so",
+        ROOT.parent.parent/"evidence/offline-analysis/zve10-mfnr-isoauto-20261214/viewUnified6-203.so",
+        ROOT.parent.parent/"environment/runtime/zve10-202-minss-re-20261206/viewUnified6.so",
+    ):
+        if path.is_file():
+            return path
+    raise FileNotFoundError("viewUnified6.so fixture not found")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--minss-fixtures", type=Path, required=True)
@@ -971,6 +1185,7 @@ if __name__ == "__main__":
     parser.add_argument("--firmware", default="2.02", choices=("2.02", "2.03"))
     args = parser.parse_args()
     MINSS, VIEWS, FIXTURES = args.minss_fixtures,args.view_fixtures,args.wlan_fixtures
+    VIEW6_FILE = find_view6(MINSS, VIEWS, FIXTURES, ROOT/"build/fixtures-203")
     if args.firmware == "2.03":
         FIXTURE_VERSION = b"30110_06.2026060501\n"
     unittest.main(argv=[sys.argv[0]], testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2))
