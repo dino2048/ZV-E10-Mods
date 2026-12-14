@@ -52,6 +52,10 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
+**v0.3.1**
+
+- 🛠️ Fixed ISO AUTO Min/Max range showing up to 409600 and left/bottom ISO mismatch when **Multi Frame NR (`mfnr=1`)** is enabled: switched to the native 30-item `Type24` ISO list and redirected ISO AUTO range anchors to restore the stock **100–51200** range with smooth scrolling.
+
 **v0.3.0**
 
 - 🌙 Added native **Multi Frame NR (MFNR)** unlock (`mfnr=1`, default off), restoring Sony's native Multi Frame NR entry to the top of the ISO list (matching A6400 layout) with 4-frame high-ISO JPEG compositing.
