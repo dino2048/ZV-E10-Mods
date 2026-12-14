@@ -43,6 +43,8 @@ Set `mfnr=1` in `/setting/zvm/zvm.cfg` and cold-start the camera. Open ISO and s
 
 On firmware 2.03, the owner verified the ISO values and a four-frame composite in single-shot JPEG at high ISO. Firmware 2.02 has offline coverage only for MFNR. Unrecognized ISO layouts are left unchanged.
 
+> **Known trade-off**: Enabling `mfnr=1` switches the ISO list to Sony's native 30-item `Type24` layout (ISO 100–51200), which does not include the expanded low ISO 50 / 64 / 80 stops. Setting `mfnr=0` and cold-starting restores the stock list with ISO 50 / 64 / 80.
+
 ### 📶 Native 5 GHz Wi-Fi (In-Memory)
 
 The ZV-E10 shares the same wireless hardware as the original A7C and includes Sony’s hidden 2.4 / 5 GHz band menu. Enabling `wifi_5g=1` activates the band menu and wireless region profile purely in memory—without patching `/usr/lib/CautionConfig.so` on disk or writing the three Backup properties:
