@@ -52,6 +52,10 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
+**v0.3.2**
+
+- 🛠️ Fixed left/bottom ISO mismatch and out-of-order entries inside the **Multi Frame NR (`mfnr=1`)** submenu: switched MFNR children to the native 22-item ordered `Type14` table (`Auto / 100 / 200 / ... / 51200`) and kept the MFNR bottom-display anchor (`0x251e90`) separate from ISO AUTO range anchors so both **ISO AUTO (100–51200)** and **Multi Frame NR** stay fully aligned.
+
 **v0.3.1**
 
 - 🛠️ Fixed ISO AUTO Min/Max range showing up to 409600 and left/bottom ISO mismatch when **Multi Frame NR (`mfnr=1`)** is enabled: switched to the native 30-item `Type24` ISO list and redirected ISO AUTO range anchors to restore the stock **100–51200** range with smooth scrolling.

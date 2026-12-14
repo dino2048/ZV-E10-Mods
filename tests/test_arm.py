@@ -38,15 +38,18 @@ ISO_TYPE24_TABLE = CAUTION+0x109224C
 ISO_TYPE24_COUNT_VA = CAUTION+0x10A469C
 ISO_AUTO_NODE = CAUTION+0x10FEC5C
 MFNR_OBJ = CAUTION+0x10FEAB4
+MFNR_DEFAULT_TABLE = CAUTION+0x109C3EC
+MFNR_TYPE14_TABLE = CAUTION+0x10931BC
+MFNR_TYPE14_COUNT_VA = CAUTION+0x10949DC
+MFNR_AUTO_OPTION = CAUTION+0x10FC2CC
+MFNR_HIGH_51200_OPTION = CAUTION+0x10EF71C
 ISO_SRNUM_WRAPPER = CAUTION+0xB8E0D7
 ISO_SUBITEM_WRAPPER = CAUTION+0xB8E0CB
 ISO_SELECTED_WRAPPER = CAUTION+0xB8E0E3
 ISO_GETID_SRNUM = CAUTION+0xB8E1A9
-ISO_ANCHORS_V4 = (0x25023e, 0x250770, 0x2509aa, 0x250a88, 0x250bb0,
-                  0x250cd0, 0x250ebc, 0x250f74, 0x251100, 0x25119e,
-                  0x2513bc, 0x251da0, 0x251e7e, 0x251f94, 0x252156,
-                  0x252630, 0x252840)
-ISO_INDEX_ANCHORS_V4 = (0x2518d4, 0x251a62)
+ISO_ANCHORS_V4 = (0x250ece, 0x250f8a, 0x251116, 0x251db2, 0x251e90,
+                  0x252854, 0x2528ce)
+ISO_SRNUM2_MFNR_V4 = (0x2528ce,)
 ISO_GENERIC_V2 = (0x6a3efa, 0x870fa8, 0x870a76)
 ISO_GENERIC_V4 = (0x25129e,)
 VIEW6_FILE = None
@@ -391,9 +394,15 @@ def mfnr_tree(arm):
         arm.put(node, BASE_VT, 0, 0, 0x1200+i)
     for i, node in enumerate(rk_leaves):
         arm.put(node, BASE_VT, 0, 0, 0x1300+i)
+    arm.put(MFNR_AUTO_OPTION, BASE_VT, 0, 0, 0x1400)
+    arm.put(MFNR_HIGH_51200_OPTION, BASE_VT, 0, 0, 0x1401)
+    type14_leaves = [MFNR_AUTO_OPTION] + mf_leaves[:20] + [MFNR_HIGH_51200_OPTION]
     arm.put(opts, *mf_leaves)
     arm.put(auto_opts, *auto_leaves)
-    arm.put(MFNR_OBJ, MFNR_VT, opts, 40, 0x7000)
+    arm.put(MFNR_DEFAULT_TABLE, *mf_leaves)
+    arm.put(MFNR_TYPE14_TABLE, *type14_leaves)
+    arm.put(MFNR_TYPE14_COUNT_VA, 22)
+    arm.put(MFNR_OBJ, MFNR_VT, MFNR_DEFAULT_TABLE, 40, 0x7000)
     arm.put(ISO_AUTO_NODE, ISO_AUTO_VT, auto_opts, 28, 0x7100)
     arm.put(ISO_TYPE24_TABLE, MFNR_OBJ, ISO_AUTO_NODE, *iso_leaves)
     arm.put(ISO_RK_TABLE, ISO_AUTO_NODE, *rk_leaves)
@@ -402,15 +411,17 @@ def mfnr_tree(arm):
     arm.put(ISO, ISO_VT, ISO_RK_TABLE, 34)
     return {"nr": MFNR_OBJ, "type24": ISO_TYPE24_TABLE, "auto": ISO_AUTO_NODE,
             "rk": ISO_RK_TABLE, "opts": opts, "auto_opts": auto_opts,
+            "default": MFNR_DEFAULT_TABLE, "type14": MFNR_TYPE14_TABLE,
+            "type14_leaves": type14_leaves,
             "mf_leaves": mf_leaves, "auto_leaves": auto_leaves,
             "iso_leaves": iso_leaves, "rk_leaves": rk_leaves}
 
 
-def make_clone_node(arm, tree):
+def make_clone_node(arm, tree, sort=2, base=0x4000):
     """Build the runtime clone shape: same ISO vtable/count, private children array."""
-    clone, children = SCRATCH+0x4000, SCRATCH+0x4050
+    clone, children = SCRATCH+base, SCRATCH+base+0x50
     arm.put(children, tree["nr"], tree["auto"], *tree["iso_leaves"])
-    arm.put(clone, ISO_VT, children, 30, 0x6000, 0, 0, 0xffffffff, 0, 0, 1)
+    arm.put(clone, ISO_VT, children, 30, 0x6000, 0, 0, sort, 0, 0, 1)
     assert children != tree["type24"]
     return clone, children
 
@@ -492,14 +503,20 @@ class Prototype(unittest.TestCase):
                 self.assertEqual(arm.word(node+16), ISO)
                 self.assertEqual(arm.word(node+28), i+1)
                 self.assertEqual(arm.word(node+32), i+1)
-            for i, node in enumerate(tree["mf_leaves"]):
+            self.assertEqual(arm.word(tree["nr"]+4), tree["type14"])
+            self.assertEqual(arm.word(tree["nr"]+8), 22)
+            self.assertEqual(struct.unpack("<22I", arm.u.mem_read(tree["type14"], 88)),
+                             tuple(tree["type14_leaves"]))
+            for i, node in enumerate(tree["type14_leaves"]):
                 self.assertEqual(arm.word(node+16), tree["nr"])
+                self.assertEqual(arm.word(node+28), i+1)
                 self.assertEqual(arm.word(node+32), i+1)
-            self.assertEqual(arm.word(tree["nr"]+8), 40)
+            self.assertEqual(struct.unpack("<40I", arm.u.mem_read(tree["default"], 160)),
+                             tuple(tree["mf_leaves"]))
             self.assertEqual(arm.word(tree["auto"]+8), 28)
             self.assertEqual(struct.unpack("<28I", arm.u.mem_read(tree["auto_opts"], 112)),
                              tuple(tree["auto_leaves"]))
-            self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+            self.assertEqual(arm.word(ISO_VT+0x20), ISO_SUBITEM_WRAPPER)
             self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
             before = len(arm.requests)
             self.assertEqual(view_isorange_lookup(arm, ISO), tree["auto"])
@@ -519,47 +536,51 @@ class Prototype(unittest.TestCase):
         arm.call(arm.init)
         tree = mfnr_tree(arm)
         self.assertEqual(arm.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
-        clone, children = make_clone_node(arm, tree)
-        self.assertEqual(arm.word(clone), ISO_VT)
-        self.assertEqual(arm.word(clone+8), 30)
-        self.assertEqual(arm.word(clone+4), children)
-        self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+        self.assertEqual(arm.word(ISO_VT+0x20), ISO_SUBITEM_WRAPPER)
         self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
+        auto_clone, children = make_clone_node(arm, tree, sort=2, base=0x4000)
+        mfnr_clone, _ = make_clone_node(arm, tree, sort=1, base=0x4200)
+        self.assertEqual(arm.word(auto_clone), ISO_VT)
+        self.assertEqual(arm.word(auto_clone+8), 30)
+        self.assertEqual(arm.word(auto_clone+4), children)
         out = SCRATCH+0xF000
         before = len(arm.requests)
         for offset in ISO_ANCHORS_V4:
+            expected = tree["nr"] if offset == 0x251E90 else tree["auto"]
+            for label, clone in (("auto", auto_clone), ("mfnr", mfnr_clone)):
+                with self.subTest(selected=label, offset=hex(offset)):
+                    arm.put(out, 0)
+                    lr = (VIEW4+offset+2) | 1
+                    self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
+                    self.assertEqual(arm.word(out), expected)
+        for offset in ISO_GENERIC_V2:
+            with self.subTest(module="viewUnified2", offset=hex(offset)):
+                arm.put(out, 0)
+                lr = (VIEW+offset+2) | 1
+                self.assertEqual(call_iso_hook(arm, lr, auto_clone, 1, out), 1)
+                self.assertEqual(arm.word(out), tree["nr"])
+        for offset in ISO_GENERIC_V4:
             with self.subTest(module="viewUnified4", offset=hex(offset)):
                 arm.put(out, 0)
                 lr = (VIEW4+offset+2) | 1
-                self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
-                self.assertEqual(arm.word(out), tree["auto"])
-        for offset in ISO_INDEX_ANCHORS_V4:
-            with self.subTest(module="viewUnified4-index", offset=hex(offset)):
-                arm.put(out, 0)
-                lr = (VIEW4+offset+2) | 1
-                self.assertEqual(call_iso_hook(arm, lr, clone, 1, out,
-                                               entry="iso_index_hook"), 1)
-                self.assertEqual(arm.word(out), tree["auto"])
-        with self.subTest(module="viewUnified6"):
-            arm.put(out, 0)
-            lr = (VIEW6+0x19FC2+2) | 1
-            self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
-            self.assertEqual(arm.word(out), tree["auto"])
-        for module, base, sites in (("viewUnified2", VIEW, ISO_GENERIC_V2),
-                                    ("viewUnified4", VIEW4, ISO_GENERIC_V4)):
-            for offset in sites:
-                with self.subTest(module=module, offset=hex(offset)):
-                    arm.put(out, 0)
-                    lr = (base+offset+2) | 1
-                    self.assertEqual(call_iso_hook(arm, lr, clone, 1, out), 1)
-                    self.assertEqual(arm.word(out), tree["nr"])
+                self.assertEqual(call_iso_hook(arm, lr, auto_clone, 1, out), 1)
+                self.assertEqual(arm.word(out), tree["nr"])
+        # viewUnified6 anchor redirects to ISO AUTO regardless of initial sort.
+        arm.put(out, 0)
+        lr = (VIEW6+0x19FC2+2) | 1
+        self.assertEqual(call_iso_hook(arm, lr, auto_clone, 1, out), 1)
+        self.assertEqual(arm.word(out), tree["auto"])
+        arm.put(out, 0)
+        self.assertEqual(call_iso_hook(arm, lr, mfnr_clone, 1, out), 1)
+        self.assertEqual(arm.word(out), tree["auto"])
         self.assertEqual(len(arm.requests), before)
-        self.assertEqual(view_isorange_lookup(arm, clone), tree["auto"])
+        self.assertEqual(view_isorange_lookup(arm, auto_clone), tree["auto"])
         self.assertEqual(len(arm.requests), before)
 
     def test_mfnr_worker_and_gates(self):
         cases = ("worker", "disabled", "iso", "nr", "count", "original", "existing",
-                 "late", "table", "missing", "version", "type_count", "type_auto")
+                 "late", "table", "missing", "version", "type_count", "type_auto",
+                 "type14_count")
         for case in cases:
             with self.subTest(case=case):
                 arm = Replay(config=b"mfnr=0\n" if case == "disabled" else b"mfnr=1\n")
@@ -580,12 +601,15 @@ class Prototype(unittest.TestCase):
                 if case == "late": arm.put(ISO+20, 4)
                 if case == "type_count": arm.put(ISO_TYPE24_COUNT_VA, 29)
                 if case == "type_auto": arm.put(tree["type24"]+4, 0)
+                if case == "type14_count": arm.put(MFNR_TYPE14_COUNT_VA, 21)
                 arm.call(arm.symbols["zvm_worker"])
                 if case in ("worker", "existing"):
                     self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)),
                                      (tree["type24"], 30))
-                    self.assertEqual(arm.word(ISO_VT+0x20), arm.symbols["iso_index_hook"])
+                    self.assertEqual(arm.word(ISO_VT+0x20), ISO_SUBITEM_WRAPPER)
                     self.assertEqual(arm.word(ISO_VT+0x24), arm.symbols["iso_srnum_hook"])
+                    self.assertEqual((arm.word(tree["nr"]+4), arm.word(tree["nr"]+8)),
+                                     (tree["type14"], 22))
                 else:
                     expected = tree["rk"]+4 if case == "table" else tree["rk"]
                     self.assertEqual((arm.word(ISO+4), arm.word(ISO+8)), (expected, 34))

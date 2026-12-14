@@ -42,6 +42,13 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 #define ISO_SELECTED_WRAPPER 0xb8e0e3u
 #define MFNR_NODE 0x10feab4u
 #define MFNR_VTABLE 0xfacb80u
+#define MFNR_DEFAULT_TABLE 0x109c3ecu
+#define MFNR_DEFAULT_COUNT 40
+#define MFNR_TYPE14_TABLE 0x10931bcu
+#define MFNR_TYPE14_COUNT 22
+#define MFNR_TYPE14_COUNT_VA 0x10949dcu
+#define MFNR_AUTO_OPTION 0x10fc2ccu
+#define MFNR_HIGH_51200_OPTION 0x10ef71cu
 #define ISO_NODE 0x10e7d54u
 #define METERING_NODE 0x10e818cu
 #define FACE_NODE 0x10ea328u
