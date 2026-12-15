@@ -1160,16 +1160,28 @@ static int match_anchor(u32 lr, const u8 *table, u32 entries)
     return 0;
 }
 
+static void try_patch_view4_from_lr(u32 lr)
+{
+    static const u8 v4_init_sig[ANCHOR_SIG_SIZE] = {
+        0x98,0x47,0x39,0x69,0x00,0x29,0x41,0xd0,0xd4,0xf8,0xc4,0x02,0x23,0xf6,0x56,0xec,
+    }; /* viewUnified4.so + 0x25079c */
+    u32 site = (lr & ~1u) - 2u;
+    u32 base = 0;
+    if (match_anchor(lr, v4_init_sig, 1))
+        base = site - 0x25079cu;
+    else if (match_anchor(lr, iso_anchor_sites[0], 1))
+        base = site - 0x252854u;
+    if (base && !(base & (PAGE_SIZE - 1))) {
+        view4_base = base;
+        prepare_mfnr_view4();
+    }
+}
+
 static i32 iso_srnum_hook(struct Node *self, i32 srnum, struct Node **out)
 {
-    if (config.mfnr && !__atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE)) {
-        struct Modules m = read_maps();
-        if (m.view4_base) {
-            view4_base = m.view4_base;
-            prepare_mfnr_view4();
-        }
-    }
     u32 lr = (u32)__builtin_return_address(0);
+    if (config.mfnr && !__atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE))
+        try_patch_view4_from_lr(lr);
     if (srnum == 1 && self &&
         (u32)self->vtable == caution_base + ISO_VTABLE &&
         self->count == ISO_TYPE24_COUNT &&

@@ -629,7 +629,8 @@ class Prototype(unittest.TestCase):
             mock_ret[0] = native_val
             self.assertEqual(arm.call((VIEW+0x59B210)|1, SCRATCH, -1 & 0xffffffff), expected)
 
-        # Lazy-loaded viewUnified4.so: absent at boot, patched on first iso_srnum_hook call.
+        # Lazy-loaded viewUnified4.so: absent at boot, 0 syscalls on main-menu
+        # callers (viewUnified2), patched via LR on first ViewIsoSensitivity call.
         lazy = Replay(config=b"mfnr=1\n")
         full_maps = lazy.paths["/proc/self/maps"]
         lazy.paths["/proc/self/maps"] = b"\n".join(
@@ -640,13 +641,18 @@ class Prototype(unittest.TestCase):
         self.assertEqual(lazy.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
         self.assertEqual(lazy.word(VIEW4+0x24F794), orig_v4)
         self.assertEqual(lazy.paths["/tmp/zvm_mod.log"], b"")
-        lazy.paths["/proc/self/maps"] = full_maps
         out = SCRATCH+0xF100
-        self.assertEqual(lazy.call(lazy.symbols["iso_srnum_hook"], ISO, 1, out), 1)
+        # Calling from viewUnified2 (main menu 6/12 Exposure page) must do 0 syscalls.
+        before = len(lazy.requests)
+        self.assertEqual(call_iso_hook(lazy, (VIEW+0x6A3EFA+2)|1, ISO, 1, out), 1)
+        self.assertEqual(len(lazy.requests), before)
+        self.assertEqual(lazy.word(VIEW4+0x24F794), orig_v4)
+        # First call from viewUnified4 + 0x25079c derives view4_base and patches 0x24F794.
+        self.assertEqual(call_iso_hook(lazy, (VIEW4+0x25079C+2)|1, ISO, 1, out), 1)
         self.assertEqual(lazy.word(VIEW4+0x24F794), 0x47702003)
         self.assertEqual(lazy.call((VIEW4+0x24F794)|1), 3)
         before = len(lazy.requests)
-        self.assertEqual(lazy.call(lazy.symbols["iso_srnum_hook"], ISO, 1, out), 1)
+        self.assertEqual(call_iso_hook(lazy, (VIEW4+0x25079C+2)|1, ISO, 1, out), 1)
         self.assertEqual(len(lazy.requests), before)
 
     def test_mfnr_worker_and_gates(self):

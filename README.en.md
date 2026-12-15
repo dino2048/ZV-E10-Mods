@@ -54,6 +54,10 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
+**v0.3.4**
+
+- ⚡ Improved menu smoothness on the 6/12 Exposure page after cold boot when **Multi Frame NR (`mfnr=1`)** is enabled: replaced lazy `/proc/self/maps` lookup with zero-syscall return-address detection to eliminate paging stutter before the ISO menu is opened.
+
 **v0.3.3**
 
 - 🎛️ Restored Sony's native dual-column **Multi Frame NR (`mfnr=1`)** submenu (matching A6400): left column shows the 11 ISO stops (`Auto / 100–51200`), and pressing Right again selects **NR Effect (`Standard / High`)** in the right column.

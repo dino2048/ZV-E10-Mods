@@ -316,6 +316,9 @@ def check(fixtures, views, wlan, firmware="2.02"):
     if view4[0x24f794:0x24f794+18] != bytes.fromhex(
             "04 4b 05 4a 7b 44 80 b5 00 af 9b 58 93 f8 a7 00 80 bd"):
         raise ValueError("viewUnified4 MFNR dual-column mode getter 0x24f794 changed")
+    if view4[0x25079c:0x25079c+16] != bytes.fromhex(
+            "98 47 39 69 00 29 41 d0 d4 f8 c4 02 23 f6 56 ec"):
+        raise ValueError("viewUnified4 MFNR lazy init site 0x25079c changed")
     view2 = (views/"viewUnified2.so").read_bytes()
     for offset, signature in (
         (0x6a3efa, "98 47 b8 68"),
