@@ -49,6 +49,11 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 #define MFNR_TYPE14_COUNT_VA 0x10949dcu
 #define MFNR_AUTO_OPTION 0x10fc2ccu
 #define MFNR_HIGH_51200_OPTION 0x10ef71cu
+/* MFNR dual-column UI and High persistence patch sites (2.02 & 2.03). */
+#define VIEW4_MFNR_MODE_VA 0x24f794u
+#define VIEW2_MFNR_LEVEL_READ_VA 0x705ddcu
+#define VIEW2_PROC_TO_MODEL_VA 0x59b184u
+#define VIEW2_MODEL_TO_PROC_VA 0x59b210u
 #define ISO_NODE 0x10e7d54u
 #define METERING_NODE 0x10e818cu
 #define FACE_NODE 0x10ea328u

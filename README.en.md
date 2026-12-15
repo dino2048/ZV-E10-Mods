@@ -54,6 +54,11 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 
 ## Recent updates
 
+**v0.3.3**
+
+- 🎛️ Restored Sony's native dual-column **Multi Frame NR (`mfnr=1`)** submenu (matching A6400): left column shows the 11 ISO stops (`Auto / 100–51200`), and pressing Right again selects **NR Effect (`Standard / High`)** in the right column.
+- 💾 Enabled NR Effect persistence and `51200` bidirectional mapping so `High` stays selected when reopening ISO, without affecting normal ISO 40000 / 51200 or ISO AUTO Min/Max (100–51200).
+
 **v0.3.2**
 
 - 🛠️ Fixed left/bottom ISO mismatch and out-of-order entries inside the **Multi Frame NR (`mfnr=1`)** submenu: switched MFNR children to the native 22-item ordered `Type14` table (`Auto / 100 / 200 / ... / 51200`) and kept the MFNR bottom-display anchor (`0x251e90`) separate from ISO AUTO range anchors so both **ISO AUTO (100–51200)** and **Multi Frame NR** stay fully aligned.

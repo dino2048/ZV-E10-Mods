@@ -12,7 +12,7 @@ typedef i32 (*ReadFn)(u32, void *);
 typedef i32 (*InitFn)(struct Node *, struct Node **, i32, i32);
 typedef i32 (*ChildrenFn)(struct Node *, struct Node ***, i32 *);
 struct Module { u32 base, end; };
-struct Modules { struct Module caution, backup, caution_data; u32 view_base; };
+struct Modules { struct Module caution, backup, caution_data; u32 view_base, view4_base; };
 
 static struct Config config = {0, 0, 2, 22, 0};
 static InitFn native_init;
@@ -20,7 +20,7 @@ static ReadFn native_read;
 static u32 caution_base, wifi_ready;
 static u32 min_done, lookup_done, wifi_done, exposure_lock;
 static u32 menu_logged;
-static u32 view_base;
+static u32 view_base, view4_base;
 
 static struct Modules read_maps(void);
 static i32 children_hook(struct Node *parent, struct Node ***children, i32 *count);
@@ -345,6 +345,7 @@ static void map_line(char *line, u32 size, struct Modules *out)
     static const char caution[] = "/CautionConfig.so";
     static const char backup[] = "/libbackup.so";
     static const char view[] = "/viewUnified2.so";
+    static const char view4[] = "/viewUnified4.so";
     if (size >= sizeof(caution)-1 && equal(line+size-(sizeof(caution)-1), caution, sizeof(caution)-1)) {
         if (equal(p, data, sizeof(data)-1))
             out->caution_data = (struct Module){base, end};
@@ -357,6 +358,8 @@ static void map_line(char *line, u32 size, struct Modules *out)
         out->backup = (struct Module){base, end};
     if (size >= sizeof(view)-1 && equal(line+size-(sizeof(view)-1), view, sizeof(view)-1))
         out->view_base = base;
+    if (size >= sizeof(view4)-1 && equal(line+size-(sizeof(view4)-1), view4, sizeof(view4)-1))
+        out->view4_base = base;
 }
 
 static struct Modules read_maps(void)
@@ -439,10 +442,13 @@ static u32 allocate_near(u32 site, u32 *branch)
 }
 
 struct Hook { u32 site, island, branch; };
+static u32 allocate_my_menu_gap(u32 site, u32 *branch);
 static int stage_hook(struct Hook *out, u32 site, u32 replacement)
 {
     u32 branch;
     u32 p = allocate_near(site, &branch);
+    if (!p)
+        p = allocate_my_menu_gap(site, &branch);
     if (!p)
         return 0;
     u32 *code = (u32 *)p;
@@ -986,27 +992,145 @@ static int expand_tab1(struct Node *owner)
     return 1;
 }
 
-/* The viewUnified4 ViewIsoSensitivity wrapper exposes the ISO root clone
-   whose first selectable child is the active submenu container: ISO AUTO
-   under TypeRK, or ISO AUTO / MFNR under Type24.  These call sites fetch
-   SRNum 1 of that clone; use the selected child to keep MFNR's own menu
-   when MFNR is selected and ISO AUTO's menu otherwise.  The viewUnified6
-   entry is the viewISORange options builder.  Match 16 bytes at the call
-   site instead of scanning /proc/self/maps in this hot path. */
+/* The viewUnified4 ViewIsoSensitivity wrapper exposes the ISO root clone.
+   Under Type24, SRNum 1 is MFNR and SRNum 2 is ISO AUTO.  Dual-column MFNR
+   helpers (0x250ea0/0x250f58/0x2510e4/0x251d7c) intentionally query SRNum 1
+   to obtain the MFNR node, whereas the ISO AUTO Min/Max combo builders below
+   still expect ISO AUTO at SRNum 1.  Match 16 bytes at the call site instead
+   of scanning /proc/self/maps in this hot path. */
 #define ANCHOR_SIG_SIZE 16
 static const u8 iso_anchor_sites[][ANCHOR_SIG_SIZE] = {
-    {0x98,0x47,0x38,0x69,0x00,0x28,0x3c,0xd0,0x03,0x68,0x07,0xf1,0x08,0x01,0x01,0x24}, /* 0x250ece */
-    {0x98,0x47,0x38,0x69,0xbc,0x60,0x00,0x28,0x37,0xd0,0x03,0x68,0x07,0xf1,0x08,0x01}, /* 0x250f8a */
-    {0x98,0x47,0x38,0x69,0xbc,0x60,0x00,0x28,0x2a,0xd0,0x03,0x68,0x07,0xf1,0x08,0x01}, /* 0x251116 */
-    {0x98,0x47,0x38,0x69,0x3c,0x60,0x00,0x28,0x38,0xd0,0x03,0x68,0x07,0xf1,0x0c,0x01}, /* 0x251db2 */
     {0x98,0x47,0x3b,0x6b,0x00,0x2b,0x00,0xf0,0xd0,0x80,0x95,0xf8,0x9c,0x31,0x2b,0xb1}, /* 0x252854 */
     {0x98,0x47,0x38,0x6b,0x4f,0xf0,0xff,0x33,0x3b,0x62,0x0f,0x21,0x07,0xf1,0x20,0x02}, /* 0x2528ce */
     /* viewUnified6.so viewISORange options builder at VMA 0x19FC2. */
     {0x98,0x47,0x38,0x69,0x00,0x28,0x59,0xd0,0x03,0x68,0xd3,0xf8,0xac,0x30,0x98,0x47},
 };
 typedef i32 (*SrNumFn)(struct Node *, i32, struct Node **);
+typedef void *(*ProcToModelFn)(void *, i32, i32);
+typedef i32 (*ModelToProcFn)(const void *, i32);
+static ProcToModelFn native_proc_to_model;
+static ModelToProcFn native_model_to_proc;
 static u32 mfnr_done, mfnr_lock, mfnr_ready;
+static u32 mfnr_v2_done, mfnr_v4_done;
 static u32 srnum_hook_done, srnum_hook_failed;
+
+static int pages_resident(u32 addr, u32 bytes)
+{
+    u32 page = addr & ~(PAGE_SIZE - 1);
+    u32 last = (addr + bytes - 1) & ~(PAGE_SIZE - 1);
+    u8 resident;
+    for (;;) {
+        if (CALL(219, page, PAGE_SIZE, &resident))
+            return 0;
+        if (page == last)
+            return 1;
+        page += PAGE_SIZE;
+    }
+}
+
+static int patch_thumb32(u32 addr, const u8 *sig, u32 sig_len, u32 replacement, const char *name)
+{
+    if (!pages_resident(addr, sig_len)) {
+        log_patch_error(name, addr, -14, 0);
+        return 0;
+    }
+    volatile u32 *site = (volatile u32 *)addr;
+    u32 actual = *site;
+    if (actual == replacement)
+        return 1;
+    if (!equal((const void *)addr, sig, sig_len)) {
+        log_patch_error(name, addr, -2, actual);
+        return 0;
+    }
+    u32 page = addr & ~(PAGE_SIZE - 1);
+    i32 rc = CALL(125, page, PAGE_SIZE, RWX);
+    if (rc) {
+        log_patch_error(name, addr, rc, actual);
+        return 0;
+    }
+    u32 expected = actual;
+    if (!__atomic_compare_exchange_n(site, &expected, replacement, 0,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        CALL(125, page, PAGE_SIZE, RX);
+        log_patch_error(name, addr, -2, expected);
+        return 0;
+    }
+    rc = CALL(CACHEFLUSH, addr, addr + 4, 0);
+    i32 rc2 = CALL(125, page, PAGE_SIZE, RX);
+    if (rc || rc2) {
+        log_patch_error(name, addr, rc ? rc : rc2, replacement);
+        return 0;
+    }
+    return 1;
+}
+
+static void *mfnr_proc_to_model_hook(void *out, i32 proc, i32 param534)
+{
+    if ((proc >= 0x51 && proc <= 0x54) || (proc >= 0x63 && proc <= 0x66))
+        proc -= 4;
+    return native_proc_to_model(out, proc, param534);
+}
+
+static i32 mfnr_model_to_proc_hook(const void *iso_nrlevel, i32 param534)
+{
+    i32 v = native_model_to_proc(iso_nrlevel, param534);
+    if ((v >= 0x4d && v <= 0x50) || (v >= 0x5f && v <= 0x62))
+        v += 4;
+    return v;
+}
+
+static void prepare_mfnr_view2(void)
+{
+    if (!config.mfnr || !view_base || __atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))
+        return;
+    static const u8 level_sig[] = {
+        0x31,0xf5,0xd6,0xfd,0x02,0x28,0x01,0xd0,0x03,0x28,0x04,0xd1,0x10,0x48,0x07,0xf1,
+    };
+    static const u8 p2m_sig[] = {
+        0x2d,0xe9,0xf0,0x41,0x84,0xb0,0x00,0xaf,0x4f,0xf0,0xff,0x33,0x04,0x46,0x0e,0x46,
+    };
+    static const u8 m2p_sig[] = {
+        0xf0,0xb5,0x83,0xb0,0x16,0x4c,0x00,0xaf,0x06,0x46,0x0d,0x46,0xff,0xf7,0x26,0xfe,
+    };
+    __atomic_store_n(&mfnr_v2_done, 1, __ATOMIC_RELEASE);
+    /* Replace `bl 0x43798c` with `movs r0,#3; nop` so 0x705dbc reads Backup 0x01070B2A. */
+    patch_thumb32(view_base + VIEW2_MFNR_LEVEL_READ_VA, level_sig, sizeof(level_sig),
+                  0xbf002003u, "mfnr_level_read");
+
+    struct Hook h1, h2;
+    u32 p2m = view_base + VIEW2_PROC_TO_MODEL_VA;
+    u32 m2p = view_base + VIEW2_MODEL_TO_PROC_VA;
+    if (pages_resident(p2m, sizeof(p2m_sig)) && equal((const void *)p2m, p2m_sig, sizeof(p2m_sig)) &&
+        stage_hook(&h1, p2m, (u32)&mfnr_proc_to_model_hook)) {
+        native_proc_to_model = (ProcToModelFn)((h1.island + 8) | 1);
+        if (!enable_hook(h1))
+            log_line("mfnr: proc_to_model hook enable failed\n");
+    } else {
+        log_line("mfnr: proc_to_model gate failed\n");
+    }
+    if (pages_resident(m2p, sizeof(m2p_sig)) && equal((const void *)m2p, m2p_sig, sizeof(m2p_sig)) &&
+        stage_hook(&h2, m2p, (u32)&mfnr_model_to_proc_hook)) {
+        native_model_to_proc = (ModelToProcFn)((h2.island + 8) | 1);
+        if (!enable_hook(h2))
+            log_line("mfnr: model_to_proc hook enable failed\n");
+    } else {
+        log_line("mfnr: model_to_proc gate failed\n");
+    }
+}
+
+static void prepare_mfnr_view4(void)
+{
+    if (!config.mfnr || !view4_base || __atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE))
+        return;
+    static const u8 mode_sig[] = {
+        0x04,0x4b,0x05,0x4a,0x7b,0x44,0x80,0xb5,0x00,0xaf,0x9b,0x58,0x93,0xf8,0xa7,0x00,
+        0x80,0xbd,
+    };
+    __atomic_store_n(&mfnr_v4_done, 1, __ATOMIC_RELEASE);
+    /* Replace ViewIsoSensitivity-only [0xa7] getter with `movs r0,#3; bx lr`. */
+    patch_thumb32(view4_base + VIEW4_MFNR_MODE_VA, mode_sig, sizeof(mode_sig),
+                  0x47702003u, "mfnr_view4_mode");
+}
 
 static int find_iso_auto(const struct Node *iso, struct Node **out)
 {
@@ -1038,6 +1162,13 @@ static int match_anchor(u32 lr, const u8 *table, u32 entries)
 
 static i32 iso_srnum_hook(struct Node *self, i32 srnum, struct Node **out)
 {
+    if (config.mfnr && !__atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE)) {
+        struct Modules m = read_maps();
+        if (m.view4_base) {
+            view4_base = m.view4_base;
+            prepare_mfnr_view4();
+        }
+    }
     u32 lr = (u32)__builtin_return_address(0);
     if (srnum == 1 && self &&
         (u32)self->vtable == caution_base + ISO_VTABLE &&
@@ -1207,6 +1338,8 @@ static void try_install(struct Modules m)
 {
     if (!view_base && m.view_base)
         view_base = m.view_base;
+    if (!view4_base && m.view4_base)
+        view4_base = m.view4_base;
     if ((config.exposure || config.mfnr) && !min_done && m.caution.base && node_pages_ready(m.caution.base)) {
         static const u8 original[] = {0x2d,0xe9,0xf0,0x4f,0x87,0xb0,0x00,0xaf,0x99,0x46,0x00,0x23};
         struct Hook h;
@@ -1233,6 +1366,10 @@ static void try_install(struct Modules m)
     }
     if (mfnr_ready && m.caution.base == caution_base)
         prepare_mfnr((void *)(caution_base + ISO_NODE), 0);
+    if (config.mfnr && view_base && !__atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))
+        prepare_mfnr_view2();
+    if (config.mfnr && view4_base && !__atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE))
+        prepare_mfnr_view4();
     if (config.exposure && min_done && !lookup_done)
         prepare_lookup(m);
     if (config.wifi_5g && !wifi_done && m.caution.base) {
@@ -1249,7 +1386,8 @@ static void try_install(struct Modules m)
 static int pending(void)
 {
     return (config.mfnr && (!min_done || (mfnr_ready &&
-            !__atomic_load_n(&mfnr_done, __ATOMIC_ACQUIRE)))) ||
+            !__atomic_load_n(&mfnr_done, __ATOMIC_ACQUIRE)) ||
+            !__atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))) ||
            (config.exposure && !lookup_done) || (config.wifi_5g && !wifi_done);
 }
 

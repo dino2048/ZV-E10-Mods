@@ -313,6 +313,9 @@ def check(fixtures, views, wlan, firmware="2.02"):
     ):
         if view4[offset:offset+16] != bytes.fromhex(signature):
             raise ValueError(f"viewUnified4 ISO anchor {offset:#x} changed")
+    if view4[0x24f794:0x24f794+18] != bytes.fromhex(
+            "04 4b 05 4a 7b 44 80 b5 00 af 9b 58 93 f8 a7 00 80 bd"):
+        raise ValueError("viewUnified4 MFNR dual-column mode getter 0x24f794 changed")
     view2 = (views/"viewUnified2.so").read_bytes()
     for offset, signature in (
         (0x6a3efa, "98 47 b8 68"),
@@ -321,6 +324,13 @@ def check(fixtures, views, wlan, firmware="2.02"):
     ):
         if view2[offset:offset+4] != bytes.fromhex(signature):
             raise ValueError(f"viewUnified2 ISO utility {offset:#x} changed")
+    for offset, signature in (
+        (0x705ddc, "31 f5 d6 fd 02 28 01 d0 03 28 04 d1 10 48 07 f1"),
+        (0x59b184, "2d e9 f0 41 84 b0 00 af 4f f0 ff 33 04 46 0e 46"),
+        (0x59b210, "f0 b5 83 b0 16 4c 00 af 06 46 0d 46 ff f7 26 fe"),
+    ):
+        if view2[offset:offset+16] != bytes.fromhex(signature):
+            raise ValueError(f"viewUnified2 MFNR persistence site {offset:#x} changed")
     caution = verify(fixtures/"CautionConfig.so", {FACTORY, LEGACY})
     init = caution[0xB8E83C:0xB8E848]
     assert init == bytes.fromhex("2d e9 f0 4f 87 b0 00 af 99 46 00 23")

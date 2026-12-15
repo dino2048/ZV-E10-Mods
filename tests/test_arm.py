@@ -105,12 +105,12 @@ class Replay:
         obj = load(u, OBJ, (MINSS / "libObj.so").read_bytes())
         view = load(u, VIEW, (VIEWS / "viewUnified2.so").read_bytes())
         load(u, VIEW6, VIEW6_FILE.read_bytes())
-        load(u, VIEW4, (VIEWS / "viewUnified4.so").read_bytes())
+        view4 = load(u, VIEW4, (VIEWS / "viewUnified4.so").read_bytes())
         load(u, WLAN, (FIXTURES / "libWlanResource.so").read_bytes())
         self.maps = b"".join(f"{base:08x}-{(base+size+4095)&~4095:08x} r-xp 00000000 00:01 5 /usr/lib/{name}\n".encode()
                              for base, size, name in ((CAUTION,caution,"CautionConfig.so"),
                                  (BACKUP,backup,"libbackup.so"), (OBJ,obj,"libObj.so"),
-                                 (VIEW,view,"viewUnified2.so")))
+                                 (VIEW,view,"viewUnified2.so"), (VIEW4,view4,"viewUnified4.so")))
         self.maps += (f"{CAUTION+0xF97000:08x}-{CAUTION+0x10EA000:08x} rw-p 00f8f000 "
                       "00:01 5 /usr/lib/CautionConfig.so\n").encode()
         self.paths = {"/proc/self/maps": self.maps, "/proc/self/comm": comm,
@@ -546,7 +546,7 @@ class Prototype(unittest.TestCase):
         out = SCRATCH+0xF000
         before = len(arm.requests)
         for offset in ISO_ANCHORS_V4:
-            expected = tree["nr"] if offset == 0x251E90 else tree["auto"]
+            expected = tree["auto"] if offset in (0x252854, 0x2528CE) else tree["nr"]
             for label, clone in (("auto", auto_clone), ("mfnr", mfnr_clone)):
                 with self.subTest(selected=label, offset=hex(offset)):
                     arm.put(out, 0)
@@ -576,6 +576,78 @@ class Prototype(unittest.TestCase):
         self.assertEqual(len(arm.requests), before)
         self.assertEqual(view_isorange_lookup(arm, auto_clone), tree["auto"])
         self.assertEqual(len(arm.requests), before)
+
+    def test_mfnr_dualcol_and_high_persistence(self):
+        # mfnr=0 must leave viewUnified4/viewUnified2 untouched.
+        stock = Replay(config=b"mfnr=0\n")
+        orig_v4 = stock.word(VIEW4+0x24F794)
+        orig_lvl = stock.word(VIEW+0x705DDC)
+        orig_p2m = stock.word(VIEW+0x59B184)
+        orig_m2p = stock.word(VIEW+0x59B210)
+        stock.call(stock.init)
+        self.assertEqual(stock.word(VIEW4+0x24F794), orig_v4)
+        self.assertEqual(stock.word(VIEW+0x705DDC), orig_lvl)
+        self.assertEqual(stock.word(VIEW+0x59B184), orig_p2m)
+        self.assertEqual(stock.word(VIEW+0x59B210), orig_m2p)
+
+        # mfnr=1 activates dual-column UI, Backup level readback, and Type14 51200 mapping.
+        arm = Replay(config=b"mfnr=1\n")
+        arm.call(arm.init)
+        self.assertEqual(arm.word(VIEW4+0x24F794), 0x47702003)
+        self.assertEqual(arm.call((VIEW4+0x24F794)|1), 3)
+        self.assertEqual(arm.word(VIEW+0x705DDC), 0xBF002003)
+        self.assertNotEqual(arm.word(VIEW+0x59B184), orig_p2m)
+        self.assertNotEqual(arm.word(VIEW+0x59B210), orig_m2p)
+        self.assertEqual(arm.paths["/tmp/zvm_mod.log"], b"")
+
+        # Intercept native body right after the 4-byte prologue of 0x59B184 (stmdb sp!,{r4-r8,lr}).
+        seen_proc = []
+        def stub_p2m(u, address, size, data):
+            seen_proc.append(u.reg_read(UC_ARM_REG_R1))
+            sp = u.reg_read(UC_ARM_REG_SP)
+            lr = arm.word(sp + 20)
+            u.reg_write(UC_ARM_REG_SP, sp + 24)
+            u.reg_write(UC_ARM_REG_PC, lr)
+        arm.u.hook_add(UC_HOOK_CODE, stub_p2m, begin=VIEW+0x59B188, end=VIEW+0x59B188)
+        for inp, expected in ((0x51, 0x4D), (0x54, 0x50), (0x63, 0x5F), (0x66, 0x62),
+                              (0x24, 0x24), (0x4D, 0x4D), (0x55, 0x55), (0x67, 0x67)):
+            seen_proc.clear()
+            self.assertEqual(arm.call((VIEW+0x59B184)|1, SCRATCH, inp, 0), SCRATCH)
+            self.assertEqual(seen_proc, [expected])
+
+        # Intercept native body right after the 4-byte prologue of 0x59B210 (push {r4-r7,lr}; sub sp,#12).
+        mock_ret = [0]
+        def stub_m2p(u, address, size, data):
+            sp = u.reg_read(UC_ARM_REG_SP)
+            lr = arm.word(sp + 12 + 16)
+            u.reg_write(UC_ARM_REG_SP, sp + 12 + 20)
+            u.reg_write(UC_ARM_REG_R0, mock_ret[0])
+            u.reg_write(UC_ARM_REG_PC, lr)
+        arm.u.hook_add(UC_HOOK_CODE, stub_m2p, begin=VIEW+0x59B214, end=VIEW+0x59B214)
+        for native_val, expected in ((0x4D, 0x51), (0x50, 0x54), (0x5F, 0x63), (0x62, 0x66),
+                                     (0x24, 0x24), (0x51, 0x51), (0x55, 0x55), (0x63, 0x63)):
+            mock_ret[0] = native_val
+            self.assertEqual(arm.call((VIEW+0x59B210)|1, SCRATCH, -1 & 0xffffffff), expected)
+
+        # Lazy-loaded viewUnified4.so: absent at boot, patched on first iso_srnum_hook call.
+        lazy = Replay(config=b"mfnr=1\n")
+        full_maps = lazy.paths["/proc/self/maps"]
+        lazy.paths["/proc/self/maps"] = b"\n".join(
+            line for line in full_maps.split(b"\n") if b"viewUnified4.so" not in line
+        )
+        lazy.call(lazy.init)
+        tree = mfnr_tree(lazy)
+        self.assertEqual(lazy.call((CAUTION+INIT)|1, ISO, 0, 0, 4), 1)
+        self.assertEqual(lazy.word(VIEW4+0x24F794), orig_v4)
+        self.assertEqual(lazy.paths["/tmp/zvm_mod.log"], b"")
+        lazy.paths["/proc/self/maps"] = full_maps
+        out = SCRATCH+0xF100
+        self.assertEqual(lazy.call(lazy.symbols["iso_srnum_hook"], ISO, 1, out), 1)
+        self.assertEqual(lazy.word(VIEW4+0x24F794), 0x47702003)
+        self.assertEqual(lazy.call((VIEW4+0x24F794)|1), 3)
+        before = len(lazy.requests)
+        self.assertEqual(lazy.call(lazy.symbols["iso_srnum_hook"], ISO, 1, out), 1)
+        self.assertEqual(len(lazy.requests), before)
 
     def test_mfnr_worker_and_gates(self):
         cases = ("worker", "disabled", "iso", "nr", "count", "original", "existing",
