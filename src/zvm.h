@@ -5,7 +5,7 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 typedef int i32;
 
-struct Config { u32 exposure, wifi_5g, wifi_b, wifi_c, mfnr; };
+struct Config { u32 exposure, wifi_5g, wifi_b, wifi_c, mfnr, awb_lock; };
 struct Node {
     const u32 *vtable;
     struct Node **children;
@@ -71,6 +71,14 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 #define STD_NODE 0x10ea8c8u
 #define STD_PROPERTIES 0x11275a4u
 
+/* Native AWB Lock (Shut. AWB Lock on Tab 1 Soft Skin page + AWB_LOCK_SUPPORT). */
+#define SOFTSKIN_NODE 0x10eb8e0u
+#define AWB_LOCK_NODE 0x10ea5d0u
+#define AWB_LOCK_PROPERTIES 0x10ef754u
+#define TAB1_PAGE_SOFTSKIN 0xdb0c0cu
+#define TAB1_PAGE_SOFTSKIN_ROWS 0xc3128cu
+#define VIEW2_AWB_LOCK_SUPPORT_VA 0x1c1804u
+
 /* Tab 1 page table in viewUnified2.so.  The 12th static slot belongs to the
    adjacent SetupUSBConnection array and must never be written. */
 #define TAB1_PAGES 0xc2ad78u
@@ -80,6 +88,8 @@ _Static_assert(__builtin_offsetof(struct Node, children) == 4, "Sony children AB
 
 #define WIFI_VA 0xd778e4u
 #define BACKUP_READ_VA 0x1204u
+#define CAUTION_BKUP_READ_GOT 0x1035a54u
+#define MODEL_ID_PROP 0x01070316u
 #define WLAN_B 0x00a5000bu
 #define WLAN_C 0x00a5000cu
 #define WIFI_MENU 0x01071c54u

@@ -28,6 +28,9 @@ MINSS_VT, MINSS_PROPS = BASE_VT, CAUTION+0x1110178
 MINSS_PROPERTY_LIST = CAUTION+0xE0964C
 FACE, STEP, SPOT, AEL, STD = (CAUTION+n for n in
     (0x10EA328, 0x10EC0B0, 0x10E8E10, 0x10EB110, 0x10EA8C8))
+SOFTSKIN, AWB_LOCK, AWB_LOCK_PROPS = (CAUTION+n for n in (0x10EB8E0, 0x10EA5D0, 0x10EF754))
+SOFTSKIN_PAGE, SOFTSKIN_ROWS = VIEW+0xDB0C0C, VIEW+0xC3128C
+AWB_LOCK_SUPPORT_VA = 0x1C1804
 AEL_VT = CAUTION+0xFB2C28
 SPOT_PROPS, AEL_PROPS, STD_PROPS = (CAUTION+n for n in (0x10F069C, 0x110B574, 0x11275A4))
 ISO_VT = CAUTION+0xFB2798
@@ -1260,6 +1263,114 @@ class Prototype(unittest.TestCase):
         self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
         self.assertEqual(arm.word(owner+8), 11)
         self.assertIn(b"gate spot vtable", arm.paths["/tmp/zvm_mod.log"])
+
+    def test_awb_lock_early_late_and_coexist_with_exposure(self):
+        for cfg in (b"awb_lock=1\n", b"exposure=1\nawb_lock=1\n"):
+            for late in (False, True):
+                with self.subTest(cfg=cfg, late=late):
+                    arm = Replay(config=cfg)
+                    arm.call(arm.init)
+                    # AWB_LOCK_SUPPORT() getter at viewUnified2+0x1c1804 returns 1.
+                    self.assertEqual(arm.call((VIEW+AWB_LOCK_SUPPORT_VA)|1), 1)
+                    owner = prepare_exposure_tree(arm, late=late)
+                    # Populate Soft Skin page (9/11) and AwbLockShutter node with 3 options.
+                    awb_opts = [SCRATCH+0x3A00+40*i for i in range(3)]
+                    for i, opt in enumerate(awb_opts):
+                        arm.put(opt, BASE_VT, 0, 0, 0x6200+i)
+                    arm.put(SCRATCH+0x3B00, *awb_opts)
+                    arm.put(SOFTSKIN, BASE_VT, 0, 0, CAUTION+0x110F9C8)
+                    arm.put(AWB_LOCK, BASE_VT, SCRATCH+0x3B00, 3, AWB_LOCK_PROPS)
+                    arm.put(SOFTSKIN_ROWS, SOFTSKIN)
+                    arm.put(SOFTSKIN_PAGE, BASE_VT, SOFTSKIN_ROWS, 1, 0x2009)
+                    if late:
+                        arm.put(SOFTSKIN_PAGE+16, owner, 2, 1, 9, 9, 1)
+                        arm.put(SOFTSKIN+16, SOFTSKIN_PAGE, 3, 0xffffffff, 1, 1, 1)
+                        out, count = SCRATCH+0x3C00, SCRATCH+0x3C08
+                        if b"exposure=1" in cfg:
+                            arm.call(arm.symbols["children_hook"], owner, out, count)
+                            self.assertEqual(arm.word(count), 12)
+                        arm.call(arm.symbols["children_hook"], SOFTSKIN_PAGE, out, count)
+                        self.assertEqual(arm.word(count), 2)
+                        rows_ptr = arm.word(out)
+                    else:
+                        if b"exposure=1" in cfg:
+                            self.assertEqual(arm.call((CAUTION+INIT)|1, owner, TAB1, 11, 1), 1)
+                            self.assertEqual(arm.word(owner+8), 12)
+                            self.assertEqual(arm.word(arm.word(owner+4)+9*4), SOFTSKIN_PAGE)
+                        else:
+                            arm.put(SOFTSKIN_PAGE+16, owner, 2, 0xffffffff, 9, 9, 1)
+                            self.assertEqual(arm.call((CAUTION+INIT)|1, SOFTSKIN_PAGE, SOFTSKIN_ROWS, 1, 2), 1)
+                        self.assertEqual(arm.word(SOFTSKIN_PAGE+8), 2)
+                        rows_ptr = arm.word(SOFTSKIN_PAGE+4)
+                    self.assertEqual(arm.word(rows_ptr), SOFTSKIN)
+                    self.assertEqual(arm.word(rows_ptr+4), AWB_LOCK)
+                    self.assertEqual(arm.word(AWB_LOCK+16), SOFTSKIN_PAGE)
+                    self.assertEqual(arm.word(AWB_LOCK+32), 2)  # serial = 2
+                    self.assertEqual(arm.word(AWB_LOCK+28), 2)  # order = 2
+                    self.assertEqual(arm.paths["/tmp/zvm_mod.log"], b"")
+
+    def test_custom_key_and_fn_model_id_unlock(self):
+        GOT_SLOT = CAUTION + 0x1035A54
+        PLT_STUB = CAUTION + 0xB75494
+
+        def read_model_via_plt(arm, lr_off):
+            out = SCRATCH + 0x3D00
+            arm.u.mem_write(out, b"\x00")
+            arm.u.reg_write(UC_ARM_REG_R0, 0x01070316)
+            arm.u.reg_write(UC_ARM_REG_R1, out)
+            arm.u.reg_write(UC_ARM_REG_SP, STACK + 0x7000)
+            target_lr = CAUTION + lr_off
+            arm.u.reg_write(UC_ARM_REG_LR, target_lr)
+            arm.u.emu_start(PLT_STUB, target_lr & ~1, count=5000)
+            return arm.u.reg_read(UC_ARM_REG_R0), arm.u.mem_read(out, 1)[0]
+
+        # 1. awb_lock=1: unrelocated 0x00b6ede0 and lazy PLT0 both stay untouched until resolved.
+        arm = Replay(config=b"awb_lock=1\n")
+        arm.stock_value = 0x58
+        arm.stock_status = 0
+        arm.put(GOT_SLOT, 0x00B6EDE0)  # on-disk unrelocated PLT0 offset
+        arm.call(arm.init)
+        self.assertEqual(arm.word(GOT_SLOT), 0x00B6EDE0)
+        arm.put(GOT_SLOT, CAUTION + 0xB6EDE0)  # relocated lazy PLT0 inside CautionConfig.so
+        arm.call(arm.symbols["prepare_caution_bkup_got"])
+        self.assertEqual(arm.word(GOT_SLOT), CAUTION + 0xB6EDE0)
+        # Simulate glibc resolving GOT slot to BackupManager::Bkup_Read (using stock Backup_read).
+        arm.put(GOT_SLOT, (BACKUP + 0x1204) | 1)
+        arm.call(arm.symbols["prepare_caution_bkup_got"])
+        self.assertEqual(arm.word(GOT_SLOT), arm.symbols["caution_bkup_read_hook"])
+        for lr_off, expected in (
+            (0xd4efa1, 0x43), (0xd4f0cd, 0x43),  # C1 Wb1/Wb2
+            (0xd18f61, 0x43), (0xd1908d, 0x43),  # Trash Wb1/Wb2
+            (0xd71421, 0x43), (0xd71545, 0x43),  # Focus Hold Wb1/Wb2
+            (0xcf2f8d, 0x45), (0xcf30d1, 0x45),  # Center Wb1/Wb2
+            (0xd1f019, 0x45), (0xd1f15d, 0x45),  # Left Wb1/Wb2
+            (0xd219cd, 0x4d), (0xd21b11, 0x4d),  # Right Wb1/Wb2
+            (0xd4d8c5, 0x58),  # C1 Exp1 untouched when exposure=0
+            (0xc1a6b1, 0x58),  # FnStill1 untouched when exposure=0
+            (0xd21ef9, 0x58),  # Page1 selector always untouched
+        ):
+            rc, val = read_model_via_plt(arm, lr_off)
+            self.assertEqual((rc, val), (0, expected), hex(lr_off))
+
+        # 2. exposure=1 unlocks Still Custom Key Exposure1/2 + Fn 1..12 only.
+        arm2 = Replay(config=b"exposure=1\n")
+        arm2.stock_value = 0x58
+        arm2.stock_status = 0
+        arm2.put(GOT_SLOT, (BACKUP + 0x1204) | 1)
+        arm2.call(arm2.init)
+        self.assertEqual(arm2.word(GOT_SLOT), arm2.symbols["caution_bkup_read_hook"])
+        for lr_off, expected in (
+            (0xd4d8c5, 0x4c), (0xd4d9f1, 0x4c),  # C1 Exp1/Exp2
+            (0xd17a09, 0x4c), (0xd17b3d, 0x4c),  # Trash Exp1/Exp2
+            (0xcf1a95, 0x4c), (0xcf1c01, 0x4c),  # Center Exp1/Exp2
+            (0xd6ff25, 0x4c), (0xd70051, 0x4c),  # Focus Hold Exp1/Exp2
+            (0xc1a6b1, 0x4c), (0xc46591, 0x4c),  # FnStill1 & FnStill12
+            (0xd4efa1, 0x58),  # C1 Wb1 untouched when awb_lock=0
+            (0xd21ef9, 0x58),  # Page1 selector always untouched
+        ):
+            rc, val = read_model_via_plt(arm2, lr_off)
+            self.assertEqual((rc, val), (0, expected), hex(lr_off))
+
 
 
 

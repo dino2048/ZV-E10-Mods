@@ -89,6 +89,10 @@ def check_exposure_nodes(caution, view):
         "cmnViewSettingNodeRootSpotMeteringLink": 0x10E8E10,
         "cmnViewSettingNodeRootAelWShutter": 0x10EB110,
         "cmnViewSettingNodeRootExposureStandard": 0x10EA8C8,
+        "cmnViewSettingNodeRootSoftSkinEffect": 0x10EB8E0,
+        "cmnViewSettingNodeRootAwbLockShutter": 0x10EA5D0,
+        "cmnViewSettingPropertiesAwbLockShutterRoot": 0x10EF754,
+        "cmnViewSettingNodesAwbLockShutterDefault": 0x1093298,
         "cmnViewSettingNodeExposureStandardPage1": 0x11196E4,
         "cmnViewSettingPropertiesISO_Auto_Min_Shutter_Speed_MenuRoot": 0x1110178,
         "cmnViewSettingPropertiesSpotMeteringLinkRoot": 0x10F069C,
@@ -123,6 +127,7 @@ def check_exposure_nodes(caution, view):
         "cmnViewSettingNodesNumOfAelWShutterType01": (0x10A0728, 3),
         "cmnViewSettingNodesNumOfExposureStandardDefault": (0x10AACE8, 1),
         "cmnViewSettingNodesNumOfExposureStandardPage1Default": (0x10ABE48, 5),
+        "cmnViewSettingNodesNumOfAwbLockShutterDefault": (0x10A278C, 3),
     }
     for name, (address, value) in counts.items():
         if vals.get(name, -1) != address or read_u32(caution, address) != value:
@@ -331,9 +336,13 @@ def check(fixtures, views, wlan, firmware="2.02"):
         (0x705ddc, "31 f5 d6 fd 02 28 01 d0 03 28 04 d1 10 48 07 f1"),
         (0x59b184, "2d e9 f0 41 84 b0 00 af 4f f0 ff 33 04 46 0e 46"),
         (0x59b210, "f0 b5 83 b0 16 4c 00 af 06 46 0d 46 ff f7 26 fe"),
+        (0x1c1804, "04 4b 05 4a 7b 44 80 b5 00 af 9b 58 93 f8 c4 01"),
     ):
         if view2[offset:offset+16] != bytes.fromhex(signature):
-            raise ValueError(f"viewUnified2 MFNR persistence site {offset:#x} changed")
+            raise ValueError(f"viewUnified2 patch site {offset:#x} changed")
+    if view2[0x1c1804:0x1c1816] != bytes.fromhex(
+            "04 4b 05 4a 7b 44 80 b5 00 af 9b 58 93 f8 c4 01 80 bd"):
+        raise ValueError("viewUnified2 AWB_LOCK_SUPPORT getter 0x1c1804 changed")
     caution = verify(fixtures/"CautionConfig.so", {FACTORY, LEGACY})
     init = caution[0xB8E83C:0xB8E848]
     assert init == bytes.fromhex("2d e9 f0 4f 87 b0 00 af 99 46 00 23")

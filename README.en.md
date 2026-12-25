@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Native feature unlocks for the first-generation Sony ZV-E10</strong><br>
-  Two-page Exposure menu · MFNR · 5 GHz Wi-Fi · Runs in memory
+  Two-page Exposure menu · AWB Lock · MFNR · 5 GHz Wi-Fi · Runs in memory
 </p>
 
 <p align="center">
@@ -36,6 +36,15 @@ Sony’s firmware already contains the native exposure nodes used by the A6400 /
 - **Why it matters**: In **A / P mode with ISO AUTO**, set a floor shutter speed (`1/60`, `1/250`, `Faster / Standard / Slower`) to avoid motion blur. Spot Metering Point links spot metering to the focus point; AEL with Shutter and Exposure Standard expose the camera’s stock metering calibration controls.
 - **Native integration**: Uses Sony’s stock menu nodes, options, auto-exposure logic, settings persistence, and camera languages. No new UI resources are added.
 - **My Menu** can add items from both Exposure pages and restore a valid saved highlight.
+- **Custom Keys & Fn Menu**: Also restores Sony's native **ISO AUTO Min. SS** entry under the Exposure group in still Custom Keys (C1 / Delete / Center / Lens Focus Hold) and all 12 still Fn Menu slots.
+
+### 🔒 Native AWB Lock
+
+Sony left the complete native AWB Lock stack in the ZV-E10 firmware with only the model feature flag disabled. Enabling `awb_lock=1` restores the full native workflow in memory:
+
+- **Main menu (Tab 1 Soft Skin page row 2, 10/12 or 9/11)**: Restores Sony's native **Shut. AWB Lock** (`Shut. Halfway Down / Cont. Shooting / Off`) with My Menu persistence.
+- **Custom Keys (Still)**: Restores native **AWB Lock Hold** and **AWB Lock Toggle** on C1 / Delete / Center / Lens Focus Hold (and **AWB Lock Toggle** on Left / Right), displaying the native `AWB-L` indicator on screen.
+- **Zoom Lever integration**: Pairs natively with [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) `v0.6.2+` (Zoom Lever Page 6, item 3: **AWB Lock Toggle**).
 
 ### Multi Frame NR (MFNR)
 
@@ -53,6 +62,11 @@ The ZV-E10 shares the same wireless hardware as the original A7C and includes So
 - **Configurable region profiles**: Set `wifi_b` (hotspot) and `wifi_c` (router) in `zvm.cfg` (defaults `2 / 22`, verified for mainland China). Uninstalling restores stock behavior immediately.
 
 ## Recent updates
+
+**v0.3.5**
+
+- 🔒 Added native **AWB Lock (`awb_lock=1`)**: enables `AWB_LOCK_SUPPORT()`, appends Sony's native **Shut. AWB Lock** (`Shut. Halfway Down / Cont. Shooting / Off`, with My Menu support) to the Tab 1 Soft Skin page, and restores **AWB Lock Hold / Toggle** in still Custom Keys (C1 / Delete / Center / Lens Focus Hold / Left / Right). Works natively with `ZV-E10-Custom-LUT v0.6.2+` Zoom Lever shortcuts.
+- 🎛️ Completed `exposure=1` shortcuts: restores Sony's native **ISO AUTO Min. SS** in still Custom Keys (C1 / Delete / Center / Lens Focus Hold) and all 12 still Fn Menu slots.
 
 **v0.3.4**
 
@@ -96,7 +110,7 @@ Before modifying the camera for the first time, use [zv-e10-toolkit](https://git
    ```sh
    python -B tools/install.py detect --session-dir SESSION --toolkit-client CLIENT
    ```
-3. **Configure & install**: Copy `zvm.cfg.example`, choose `exposure=1`, `mfnr=1` or `wifi_5g=1` independently, and install using an owner-authorized writable session:
+3. **Configure & install**: Copy `zvm.cfg.example`, choose `exposure=1`, `awb_lock=1`, `mfnr=1`, or `wifi_5g=1` independently, and install using an owner-authorized writable session:
    ```sh
    python -B tools/install.py install --session-dir SESSION --toolkit-client CLIENT --config zvm.cfg
    ```
@@ -112,7 +126,7 @@ Before modifying the camera for the first time, use [zv-e10-toolkit](https://git
 
 ## Safety & Design
 
-- Without a custom configuration, a fresh install enables Exposure and Wi-Fi and leaves MFNR off. The example configuration disables all three.
+- Without a custom configuration, a fresh install enables Exposure, AWB Lock, and Wi-Fi and leaves MFNR off. The example configuration disables all features.
 - **Zero `/usr` or Backup writes**: Standard installation only writes under `/setting/zvm/` and appends one line to `/etc/ld.so.preload`—no `/usr` remounts, no system-library patching, and no Backup writes.
 - **Clean coexistence**: Uninstalling removes only this plugin’s dedicated preload line and leaves [ZV-E10-Custom-LUT](https://github.com/dino2048/ZV-E10-Custom-LUT) untouched.
 

@@ -14,10 +14,10 @@ typedef i32 (*ChildrenFn)(struct Node *, struct Node ***, i32 *);
 struct Module { u32 base, end; };
 struct Modules { struct Module caution, backup, caution_data; u32 view_base, view4_base; };
 
-static struct Config config = {0, 0, 2, 22, 0};
+static struct Config config = {0, 0, 2, 22, 0, 0};
 static InitFn native_init;
-static ReadFn native_read;
-static u32 caution_base, wifi_ready;
+static ReadFn native_read, native_caution_bkup;
+static u32 caution_base, caution_end, caution_got_ready, wifi_ready, caution_bkup_done;
 static u32 min_done, lookup_done, wifi_done, exposure_lock;
 static u32 menu_logged;
 static u32 view_base, view4_base;
@@ -34,6 +34,8 @@ static struct Node *exposure6[6];
 static struct Node page2;
 static u32 tab1_done, tab1_failed;
 static struct Node *tab1_waiting_for_depth;
+static struct Node *softskin2[2];
+static u32 awb_lock_done, awb_lock_failed, awb_lock_v2_done, my_menu_restore_done;
 
 struct ExposureRows {
     struct Node *ev, *iso, *meter, *face, *step;
@@ -211,7 +213,8 @@ static void register_minss_for_my_menu(struct Node *minss)
 }
 
 enum MenuEvent {
-    GATE_INIT_TREE, GATE_TAB1_PAGE, GATE_MINSS, GATE_SPOT, GATE_AEL, GATE_STD
+    GATE_INIT_TREE, GATE_TAB1_PAGE, GATE_MINSS, GATE_SPOT, GATE_AEL, GATE_STD,
+    GATE_AWB_LOCK
 };
 
 static int first_menu_event(enum MenuEvent event)
@@ -264,7 +267,7 @@ static int read_small(const char *path, char *buffer, u32 size)
 static int parse_config(const char *input, u32 size, struct Config *out)
 {
     u32 seen = 0;
-    struct Config parsed = {0, 0, 2, 22, 0};
+    struct Config parsed = {0, 0, 2, 22, 0, 0};
     while (size) {
         u32 n = 0;
         while (n < size && input[n] != '\n')
@@ -295,6 +298,8 @@ static int parse_config(const char *input, u32 size, struct Config *out)
                 bit = 8; parsed.wifi_c = v;
             } else if (key == 4 && equal(input, "mfnr", 4) && v < 2) {
                 bit = 32; parsed.mfnr = v;
+            } else if (key == 8 && equal(input, "awb_lock", 8) && v < 2) {
+                bit = 64; parsed.awb_lock = v;
             } else if (key == 7 && equal(input, "lcd_cal", 7) && v < 2) {
                 bit = 16; /* Accept the legacy setting on upgrade. */
             } else {
@@ -397,6 +402,7 @@ static int node_pages_ready(u32 base)
     static const u32 addresses[] = {
         MINSS_NODE, ISO_NODE, EXPOSURE_NODE, METERING_NODE, MINSS_VTABLE,
         SPOT_NODE, AEL_NODE, STD_NODE, CUSTOM_STEP_NODE, FACE_NODE,
+        SOFTSKIN_NODE, AWB_LOCK_NODE,
     };
     for (u32 i = 0; i < sizeof(addresses)/sizeof(addresses[0]); i++)
         if (CALL(219, (base+addresses[i]) & ~(PAGE_SIZE-1), PAGE_SIZE, &resident))
@@ -604,6 +610,8 @@ static u32 stage_my_menu_island(u32 site, u32 *branch)
 
 static int patch_my_menu_restore(void)
 {
+    if (__atomic_load_n(&my_menu_restore_done, __ATOMIC_ACQUIRE))
+        return 1;
     const u32 address = view_base+MY_MENU_RESTORE_CALL;
     const u32 page = address & ~(PAGE_SIZE-1);
     volatile u32 *site = (volatile u32 *)address;
@@ -624,8 +632,10 @@ static int patch_my_menu_restore(void)
         log_patch_error("my_menu signature", address, -2, actual);
         return 0;
     }
-    if (actual == first_item)
+    if (actual == first_item) {
+        __atomic_store_n(&my_menu_restore_done, 1, __ATOMIC_RELEASE);
         return 1;
+    }
 
     u32 instruction = first_item, branch;
     u32 island = stage_my_menu_island(address, &branch);
@@ -663,6 +673,7 @@ static int patch_my_menu_restore(void)
         log_patch_error(step, address, rc, instruction);
         return 0;
     }
+    __atomic_store_n(&my_menu_restore_done, 1, __ATOMIC_RELEASE);
     return 1;
 }
 
@@ -691,6 +702,81 @@ static int patch_wifi(volatile u8 *p)
         return 0;
     }
     return 1;
+}
+
+static u8 custom_key_model(u32 lr_off)
+{
+    if (config.awb_lock) {
+        switch (lr_off) {
+        /* Still Custom Key WbColorProcessing1/2: stock tables with AWB Lock
+           that preserve ZV-E10's Soft Skin / Picture Profile / DRO Auto HDR. */
+        case 0xd4efa1u: case 0xd4f0cdu: /* C1 (CustomOne3) */
+        case 0xd18f61u: case 0xd1908du: /* Trash (CustomTwo1) */
+        case 0xd71421u: case 0xd71545u: /* Lens Focus Hold (FocusHoldButtonP4) */
+            return 0x43;
+        case 0xcf2f8du: case 0xcf30d1u: /* Center (CenterButton1) */
+        case 0xd1f019u: case 0xd1f15du: /* Left (LeftButton1) */
+            return 0x45;
+        case 0xd219cdu: case 0xd21b11u: /* Right (RightButton1) */
+            return 0x4d;
+        }
+    }
+    if (config.exposure) {
+        switch (lr_off) {
+        /* Still Custom Key Exposure1/2 + Still Fn Menu 1..12: stock tables
+           that add ISO AUTO Min. SS without dropping ZV-E10 items. */
+        case 0xd4d8c5u: case 0xd4d9f1u: /* C1 (CustomOne3) */
+        case 0xd17a09u: case 0xd17b3du: /* Trash (CustomTwo1) */
+        case 0xcf1a95u: case 0xcf1c01u: /* Center (CenterButton1) */
+        case 0xd6ff25u: case 0xd70051u: /* Lens Focus Hold (FocusHoldButtonP4) */
+        case 0xc1a6b1u: case 0xc1b4edu: case 0xc40ba9u: case 0xc41cd5u:
+        case 0xc42cf9u: case 0xc43b35u: case 0xc473b5u: case 0xc481f1u:
+        case 0xc4902du: case 0xc44971u: case 0xc4578du: case 0xc46591u:
+            return 0x4c;
+        }
+    }
+    return 0;
+}
+
+static i32 caution_bkup_read_hook(u32 id, void *out)
+{
+    if (id == MODEL_ID_PROP && out) {
+        u32 cb = __atomic_load_n(&caution_base, __ATOMIC_ACQUIRE);
+        if (cb) {
+            u32 lr = (u32)__builtin_return_address(0);
+            if (lr > cb) {
+                u8 model = custom_key_model(lr - cb);
+                if (model) {
+                    *(u8 *)out = model;
+                    return 0;
+                }
+            }
+        }
+    }
+    return native_caution_bkup(id, out);
+}
+
+static void prepare_caution_bkup_got(void)
+{
+    if ((!config.awb_lock && !config.exposure) || !lookup_done ||
+        !__atomic_load_n(&caution_got_ready, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&caution_bkup_done, __ATOMIC_ACQUIRE))
+        return;
+    u32 cb = __atomic_load_n(&caution_base, __ATOMIC_ACQUIRE);
+    u32 ce = __atomic_load_n(&caution_end, __ATOMIC_ACQUIRE);
+    if (!cb || !ce)
+        return;
+    u32 *slot = (u32 *)(cb + CAUTION_BKUP_READ_GOT);
+    u32 cur = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    u8 resident;
+    if (!cur || cur == 0x00b6ede0u || (cur >= cb && cur < ce) ||
+        cur == (u32)&caution_bkup_read_hook ||
+        CALL(219, cur & ~(PAGE_SIZE - 1), PAGE_SIZE, &resident))
+        return;
+    __atomic_store_n(&native_caution_bkup, (ReadFn)cur, __ATOMIC_RELAXED);
+    if (__atomic_compare_exchange_n(slot, &cur, (u32)&caution_bkup_read_hook, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        __atomic_store_n(&caution_bkup_done, 1, __ATOMIC_RELEASE);
 }
 
 static i32 backup_read_hook(u32 id, void *out)
@@ -1079,6 +1165,83 @@ static i32 mfnr_model_to_proc_hook(const void *iso_nrlevel, i32 param534)
     return v;
 }
 
+static void prepare_awb_lock_view2(void)
+{
+    if (!config.awb_lock || !view_base || __atomic_load_n(&awb_lock_v2_done, __ATOMIC_ACQUIRE))
+        return;
+    static const u8 awb_sig[] = {
+        0x04,0x4b,0x05,0x4a,0x7b,0x44,0x80,0xb5,0x00,0xaf,0x9b,0x58,0x93,0xf8,0xc4,0x01,
+        0x80,0xbd,
+    };
+    __atomic_store_n(&awb_lock_v2_done, 1, __ATOMIC_RELEASE);
+    /* Replace AWB_LOCK_SUPPORT() [0x1c4] getter with `movs r0,#1; bx lr`. */
+    patch_thumb32(view_base + VIEW2_AWB_LOCK_SUPPORT_VA, awb_sig, sizeof(awb_sig),
+                  0x47702001u, "awb_lock_support");
+}
+
+static int softskin_page_match(const struct Node *page)
+{
+    return view_base && page && (u32)page == view_base + TAB1_PAGE_SOFTSKIN &&
+           page->count == 1 && (u32)page->children == view_base + TAB1_PAGE_SOFTSKIN_ROWS;
+}
+
+/* Append Sony's stock Shut. AWB Lock node as row 2 on the single-row Tab 1
+   Soft Skin page (9/11 stock, 10/12 with two-page exposure). Caller holds
+   exposure_lock so init_undo is never shared concurrently. */
+static int expand_softskin_page(struct Node *page)
+{
+    if (!softskin_page_match(page))
+        return 0;
+    if (awb_lock_done)
+        return 1;
+    if (awb_lock_failed)
+        return 0;
+    if (page->depth < 1 || page->depth >= 64)
+        return 0;
+    struct Node *softskin = page->children[0];
+    if (!softskin || !same_node(softskin, (void *)(caution_base + SOFTSKIN_NODE)) ||
+        softskin->parent != page || softskin->serial != 1) {
+        log_gate(GATE_AWB_LOCK, "softskin", "row_links", page);
+        awb_lock_failed = 1;
+        return 0;
+    }
+    struct Node *awb = (void *)(caution_base + AWB_LOCK_NODE);
+    if (!gate_node(awb, BASE_VTABLE, AWB_LOCK_PROPERTIES, GATE_AWB_LOCK, "awb_lock") ||
+        !awb->children || awb->count < 1 || awb->count > 32) {
+        log_gate(GATE_AWB_LOCK, "awb_lock", "options", awb);
+        awb_lock_failed = 1;
+        return 0;
+    }
+    save_init_node(page);
+    save_init_node(softskin);
+    if (!save_init_tree(awb, 0)) {
+        finish_menu_init(0);
+        log_gate(GATE_AWB_LOCK, "awb_lock", "subtree", awb);
+        awb_lock_failed = 1;
+        return 0;
+    }
+    i32 awb_order = (softskin->order > 0) + 1;
+    if (!init_exposure_child(page, awb, 2, awb_order)) {
+        finish_menu_init(1);
+        log_gate(GATE_AWB_LOCK, "awb_lock", "init", page);
+        awb_lock_failed = 1;
+        return 0;
+    }
+    if (!patch_my_menu_restore()) {
+        finish_menu_init(1);
+        log_gate(GATE_AWB_LOCK, "awb_lock", "my_menu_restore", page);
+        awb_lock_failed = 1;
+        return 0;
+    }
+    finish_menu_init(0);
+    softskin2[0] = softskin;
+    softskin2[1] = awb;
+    page->children = softskin2;
+    page->count = 2;
+    awb_lock_done = 1;
+    return 1;
+}
+
 static void prepare_mfnr_view2(void)
 {
     if (!config.mfnr || !view_base || __atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))
@@ -1264,13 +1427,14 @@ out:
 static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 depth)
 {
     prepare_mfnr(self, 1);
-    if (!config.exposure)
+    prepare_caution_bkup_got();
+    if (!config.exposure && !config.awb_lock)
         return native_init(self, all, count, depth);
     /* Native init supplies parent links, clones and all selection ordinals. */
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        if (!tab1_done && !tab1_failed && self->count == TAB1_PAGE_COUNT) {
+        if (config.exposure && !tab1_done && !tab1_failed && self->count == TAB1_PAGE_COUNT) {
             if (!view_base)
                 refresh_view();
             if (tab1_owner(self)) {
@@ -1280,7 +1444,20 @@ static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 d
                     tab1_fail();
                 } else {
                     expand_tab1(self);
+                    if (config.awb_lock && !awb_lock_done && !awb_lock_failed)
+                        expand_softskin_page((struct Node *)(view_base + TAB1_PAGE_SOFTSKIN));
                 }
+                __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
+                return ready;
+            }
+        }
+        if (config.awb_lock && !awb_lock_done && !awb_lock_failed && self->count == 1) {
+            if (!view_base)
+                refresh_view();
+            if (softskin_page_match(self)) {
+                i32 ready = native_init(self, all, count, depth);
+                if (ready)
+                    expand_softskin_page(self);
                 __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
                 return ready;
             }
@@ -1292,10 +1469,11 @@ static i32 node_init_hook(struct Node *self, struct Node **all, i32 count, i32 d
 
 static i32 children_hook(struct Node *parent, struct Node ***children, i32 *count)
 {
+    prepare_caution_bkup_got();
     u32 unlocked = 0;
     if (__atomic_compare_exchange_n(&exposure_lock, &unlocked, 1, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        if (!tab1_done && !tab1_failed) {
+        if (config.exposure && !tab1_done && !tab1_failed) {
             if (parent->count == TAB1_PAGE_COUNT) {
                 if (!view_base)
                     refresh_view();
@@ -1304,6 +1482,11 @@ static i32 children_hook(struct Node *parent, struct Node ***children, i32 *coun
                        parent->parent == tab1_waiting_for_depth) {
                 expand_tab1(tab1_waiting_for_depth);
             }
+        }
+        if (config.awb_lock && !awb_lock_done && !awb_lock_failed && parent->count == 1) {
+            if (!view_base)
+                refresh_view();
+            expand_softskin_page(parent);
         }
         __atomic_store_n(&exposure_lock, 0, __ATOMIC_RELEASE);
     }
@@ -1352,14 +1535,15 @@ static void try_install(struct Modules m)
         view_base = m.view_base;
     if (!view4_base && m.view4_base)
         view4_base = m.view4_base;
-    if ((config.exposure || config.mfnr) && !min_done && m.caution.base && node_pages_ready(m.caution.base)) {
+    if ((config.exposure || config.mfnr || config.awb_lock) && !min_done && m.caution.base && node_pages_ready(m.caution.base)) {
         static const u8 original[] = {0x2d,0xe9,0xf0,0x4f,0x87,0xb0,0x00,0xaf,0x99,0x46,0x00,0x23};
         struct Hook h;
         min_done = 1;
         if (has_span(m.caution, INIT_VA, sizeof(original)) &&
             equal((void *)(m.caution.base+INIT_VA), original, sizeof(original)) &&
             stage_hook(&h, m.caution.base+INIT_VA, (u32)&node_init_hook)) {
-            caution_base = m.caution.base;
+            __atomic_store_n(&caution_end, m.caution.end, __ATOMIC_RELEASE);
+            __atomic_store_n(&caution_base, m.caution.base, __ATOMIC_RELEASE);
             u8 resident;
             mfnr_ready = config.mfnr &&
                 m.caution_data.base == caution_base + 0xf97000u &&
@@ -1380,10 +1564,18 @@ static void try_install(struct Modules m)
         prepare_mfnr((void *)(caution_base + ISO_NODE), 0);
     if (config.mfnr && view_base && !__atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))
         prepare_mfnr_view2();
+    if (config.awb_lock && view_base && !__atomic_load_n(&awb_lock_v2_done, __ATOMIC_ACQUIRE))
+        prepare_awb_lock_view2();
     if (config.mfnr && view4_base && !__atomic_load_n(&mfnr_v4_done, __ATOMIC_ACQUIRE))
         prepare_mfnr_view4();
-    if (config.exposure && min_done && !lookup_done)
+    if ((config.exposure || config.awb_lock) && min_done && !lookup_done)
         prepare_lookup(m);
+    if ((config.exposure || config.awb_lock) && min_done && !__atomic_load_n(&caution_bkup_done, __ATOMIC_ACQUIRE)) {
+        if (m.caution.base == caution_base && m.caution_data.base == caution_base + 0xf97000u &&
+            m.caution_data.end >= caution_base + CAUTION_BKUP_READ_GOT + 4)
+            __atomic_store_n(&caution_got_ready, 1, __ATOMIC_RELEASE);
+        prepare_caution_bkup_got();
+    }
     if (config.wifi_5g && !wifi_done && m.caution.base) {
         volatile u8 *menu = (u8 *)(m.caution.base+WIFI_VA);
         wifi_done = 1;
@@ -1400,6 +1592,8 @@ static int pending(void)
     return (config.mfnr && (!min_done || (mfnr_ready &&
             !__atomic_load_n(&mfnr_done, __ATOMIC_ACQUIRE)) ||
             !__atomic_load_n(&mfnr_v2_done, __ATOMIC_ACQUIRE))) ||
+           (config.awb_lock && (!min_done || !lookup_done ||
+            !__atomic_load_n(&awb_lock_v2_done, __ATOMIC_ACQUIRE))) ||
            (config.exposure && !lookup_done) || (config.wifi_5g && !wifi_done);
 }
 
